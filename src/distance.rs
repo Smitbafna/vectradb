@@ -10,6 +10,11 @@ pub enum DistanceError {
     ZeroVector,
     /// Input contained a non-finite floating-point value (NaN or Inf).
     NonFinite,
+    /// A calculated result is finite but cannot be represented as a finite f32.
+    ResultOutOfRange {
+        computed: f64,
+        maximum: f64,
+    },
 }
 
 impl std::fmt::Display for DistanceError {
@@ -20,11 +25,40 @@ impl std::fmt::Display for DistanceError {
             }
             DistanceError::ZeroVector => write!(f, "ZeroVector: input vector has zero norm"),
             DistanceError::NonFinite => write!(f, "NonFinite: input contained NaN or infinity"),
+            DistanceError::ResultOutOfRange { computed, maximum } => {
+                write!(
+                    f,
+                    "ResultOutOfRange: computed {} exceeds maximum finite f32 value {}",
+                    computed, maximum
+                )
+            }
         }
     }
 }
 
 impl std::error::Error for DistanceError {}
+
+/// Check that an f64 result can be safely represented as a finite f32.
+/// Returns the f32 value if in range, or a `ResultOutOfRange` error otherwise.
+///
+/// This handles two cases:
+/// 1. The f64 result is NaN or infinity (even though inputs were finite).
+/// 2. The f64 result's absolute value exceeds `f32::MAX`.
+fn check_f32_range(result: f64) -> Result<f32, DistanceError> {
+    if !result.is_finite() {
+        return Err(DistanceError::ResultOutOfRange {
+            computed: result,
+            maximum: f32::MAX as f64,
+        });
+    }
+    if result.abs() > f32::MAX as f64 {
+        return Err(DistanceError::ResultOutOfRange {
+            computed: result,
+            maximum: f32::MAX as f64,
+        });
+    }
+    Ok(result as f32)
+}
 
 /// Compute the dot product of two vectors.
 ///
@@ -67,7 +101,7 @@ pub fn dot_product(a: &[f32], b: &[f32]) -> Result<f32, DistanceError> {
         sum += (a[i] as f64) * (b[i] as f64);
     }
 
-    Ok(sum as f32)
+    check_f32_range(sum)
 }
 
 /// Compute the Euclidean distance between two vectors.
@@ -112,7 +146,7 @@ pub fn euclidean_distance(a: &[f32], b: &[f32]) -> Result<f32, DistanceError> {
         sum += diff * diff;
     }
 
-    Ok(sum.sqrt() as f32)
+    check_f32_range(sum.sqrt())
 }
 
 /// Compute the cosine similarity between two vectors.
@@ -181,5 +215,5 @@ pub fn cosine_similarity(a: &[f32], b: &[f32]) -> Result<f32, DistanceError> {
     }
 
     let similarity = dot / (norm_a * norm_b);
-    Ok(similarity as f32)
+    check_f32_range(similarity)
 }
