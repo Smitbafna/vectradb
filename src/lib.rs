@@ -81,3 +81,4 @@ pub mod vector;
 pub mod store;
 pub mod search;
 pub mod error;
+pub mod hnsw;
