@@ -46,18 +46,47 @@ fn compute_cosine(query: &[f32], stored_values: &[f32]) -> Result<f32, SearchErr
     Ok(1.0 - similarity)
 }
 
+/// Wrapper around f32 that implements Ord using total_cmp, since f32 normally
+/// doesn't implement Ord due to NaN. All distances here are guaranteed finite
+/// because query validation rejects NaN/Inf and Vector stores contain only finite values.
+struct DistWrapper(f32);
+
+impl PartialEq for DistWrapper {
+    fn eq(&self, other: &Self) -> bool {
+        self.0 == other.0
+    }
+}
+
+impl Eq for DistWrapper {}
+
+impl Ord for DistWrapper {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.0.total_cmp(&other.0)
+    }
+}
+
+impl PartialOrd for DistWrapper {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.0.total_cmp(&other.0))
+    }
+}
+
 /// Performs exact K-Nearest-Neighbor search over the vector store using exhaustive linear scanning.
+/// Optimized with bounded Top-K selection to avoid sorting all n candidates when only k results are required.
 ///
 /// # Algorithm
-/// Exhaustive linear scan: iterates over every stored vector, computes the selected distance,
-/// and returns the k nearest candidates ordered by ascending distance with deterministic
-/// tie-breaking by ascending vector ID.
+/// Bounded Top-K selection: iterates over every stored vector, computes the selected distance,
+/// and maintains at most k candidates using a max-heap. The heap root represents the worst
+/// retained candidate. Only when a better candidate is found (smaller distance, or same distance
+/// with smaller vector ID for tie-breaking) is the root replaced.
+///
+/// After all vectors are processed, the k candidates are sorted into ascending result order.
 ///
 /// # Time Complexity
-/// O(n · d) where n = number of stored vectors and d = vector dimension.
+/// O(n · d) for distance computation + O(n log k) for heap selection + O(k log k) for final ordering.
 ///
 /// # Space Complexity
-/// O(n) for storing all distance/ID pairs before selection.
+/// O(k) for the bounded selection heap.
 pub fn knn_search(
     store: &VectorStore,
     query: &[f32],
@@ -97,8 +126,16 @@ pub fn knn_search(
     // If k exceeds the number of stored vectors, adjust k
     let k = if k > num_vectors { num_vectors } else { k };
 
-    // Compute distance for every stored vector
-    let mut results: Vec<SearchResult> = Vec::with_capacity(num_vectors);
+    // Bounded Top-K selection using a max-heap.
+    // The heap stores (DistWrapper, vector_id) tuples.
+    // BinaryHeap is a max-heap by default, so the root is the "worst" candidate:
+    // largest distance, and among equal distances, largest vector ID.
+    // We maintain at most k candidates. Replace the root only when a better candidate is found.
+    // A new candidate is "better" if it has a smaller distance, or the same distance but a smaller
+    // vector ID (deterministic tie-breaking by ascending vector ID).
+    use std::collections::BinaryHeap;
+
+    let mut heap: BinaryHeap<(DistWrapper, u64)> = BinaryHeap::with_capacity(k);
 
     for stored in store.values() {
         let values = stored.values();
@@ -107,23 +144,29 @@ pub fn knn_search(
             DistanceMetric::Cosine => compute_cosine(query, values)?,
         };
 
-        results.push(SearchResult {
-            vector_id: stored.id(),
-            distance,
-        });
+        let id = stored.id();
+
+        if heap.len() < k {
+            heap.push((DistWrapper(distance), id));
+        } else {
+            // Peek at the root (worst candidate)
+            let root = heap.peek().unwrap();
+            // Replace if new candidate is better (smaller distance, or same distance but smaller ID)
+            if distance < root.0 .0 || (distance == root.0 .0 && id < root.1) {
+                heap.pop();
+                heap.push((DistWrapper(distance), id));
+            }
+        }
     }
 
-    // Sort by ascending distance, then by ascending vector ID for deterministic tie-breaking
-    results.sort_by(|a, b| {
-        match a.distance.partial_cmp(&b.distance) {
-            Some(Ordering::Equal) => a.vector_id.cmp(&b.vector_id),
-            Some(other) => other,
-            None => Ordering::Equal,
-        }
-    });
+    // Extract results from heap and sort into ascending result order.
+    // Popping from max-heap gives worst-first; reverse to get best-first (ascending).
+    let mut results: Vec<SearchResult> = Vec::with_capacity(k);
+    while let Some((DistWrapper(distance), vector_id)) = heap.pop() {
+        results.push(SearchResult { vector_id, distance });
+    }
+    results.reverse();
 
-    // Return at most k results
-    results.truncate(k);
     Ok(results)
 }
 
