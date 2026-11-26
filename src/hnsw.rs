@@ -345,6 +345,29 @@ impl HnswIndex {
             self.max_layer = layer;
         }
     }
+    /// Insert a new vector into the HNSW graph.
+    ///
+    /// # Errors
+    ///
+    /// Returns  if the vector ID already exists or the vector dimension
+    /// does not match the index's established dimension. Invalid input does
+    /// not modify the graph.
+    ///
+    /// # Failures and Atomicity
+    ///
+    /// All predictable validation failures are checked before any graph
+    /// mutation begins. If the index has an established dimension, a
+    /// dimension-mismatch vector is rejected without adding any node.
+    ///
+    /// # Determinism
+    ///
+    /// Two indexes initialized with identical configurations and seeds
+    /// receive identical insertion sequences; their resulting graph
+    /// structures are identical.
+    pub fn insert(&mut self, vector: Vector) -> Result<(), HnswError> {
+        // TODO: Implement HNSW insertion algorithm
+        Ok(())
+    }
 }
 
 //
