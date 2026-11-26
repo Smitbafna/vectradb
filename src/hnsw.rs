@@ -6,6 +6,7 @@
 
 use crate::vector::Vector;
 use std::collections::{HashMap, HashSet};
+use std::cmp::Ordering;
 
 /// Error type for HNSW graph operations.
 #[derive(Debug, Clone, PartialEq)]
@@ -368,6 +369,130 @@ impl HnswIndex {
         // TODO: Implement HNSW insertion algorithm
         Ok(())
     }
+// Internal: Greedy descent through upper HNSW layers.
+
+/// Traverses layers from `start_layer` down to layer 1, evaluating neighbors
+/// using distance from the incoming vector. Moves to a neighbor only when it
+/// is strictly better (smaller distance, or equal distance with ascending
+/// node ID as tie-breaker). Returns the final node ID after descending
+/// through all requested layers.
+
+/// # Errors
+
+/// Returns `HnswError::MissingNode` if the start node is not found, or
+/// `HnswError::InvalidLayer` if a neighbor reference points to a non-existent
+/// node or a layer that the node does not belong to.
+pub fn greedy_descent(
+    index: &HnswIndex,
+    vector: &Vector,
+    start_node_id: u64,
+    start_layer: usize,
+) -> Result<u64, HnswError> {
+    // Validate starting node exists
+    let start_node = index.get_node(start_node_id)?;
+
+    // Clamp start_layer to the graph's max layer if needed
+    let effective_layer = start_layer.min(index.max_layer());
+
+    let mut current_id = start_node_id;
+    let mut current_layer = effective_layer;
+
+    // Helper to compute Euclidean distance from incoming vector to a node's vector
+    let compute_dist = |node_id: u64| -> Result<f32, HnswError> {
+        let node = index.get_node(node_id)?;
+        vector
+            .euclidean_distance(&node.vector)
+            .map_err(|e| HnswError::InvalidConfiguration { message: format!("Distance error: {}", e) })
+    };
+
+    // Track the best distance and node ID at each layer we visit
+    // Start with the current node's distance
+    let mut best_dist = compute_dist(current_id)?;
+    let mut best_id = current_id;
+
+    while current_layer >= 1 {
+        let current_node = index.get_node(current_id)?;
+
+        // Get neighbors at this layer
+        let neighbors = match current_node.get_neighbors(current_layer) {
+            Some(n) => n,
+            None => {
+                // No neighbors at this layer; move to next layer
+                current_layer -= 1;
+                continue;
+            }
+        };
+
+        // Find the best neighbor at this layer
+        let mut best_neighbor_id: Option<u64> = None;
+        let mut best_neighbor_dist = best_dist; // start with current best
+
+        for &neighbor_id in neighbors {
+            // Validate neighbor exists in the graph
+            let neighbor_node = match index.get_node(neighbor_id) {
+                Ok(n) => n,
+                Err(_) => {
+                    // Neighbor not found - graph invariant violation
+                    return Err(HnswError::MissingNode { node_id: neighbor_id });
+                }
+            };
+
+            // Validate neighbor exists at this layer (invariant check)
+            if !neighbor_node.has_neighbor(current_layer, neighbor_id) {
+                return Err(HnswError::InvalidLayer {
+                    layer: current_layer,
+                    max_layer: neighbor_node.max_layer,
+                });
+            }
+
+            // Compute distance from incoming vector to this neighbor
+            let neighbor_dist = match compute_dist(neighbor_id) {
+                Ok(d) => d,
+                Err(_) => continue, // skip nodes with distance calculation errors
+            };
+
+            // Determine if this neighbor is better:
+            // - smaller distance, OR
+            // - equal distance with ascending node ID tie-breaker
+            let is_better = match neighbor_dist.partial_cmp(&best_neighbor_dist) {
+                Some(Ordering::Less) => true,
+                Some(Ordering::Greater) => false,
+                Some(Ordering::Equal) => {
+                    // Equal distance: use ascending node ID as tie-breaker
+                    neighbor_id < best_neighbor_id.unwrap_or(neighbor_id)
+                }
+                None => false,
+            };
+
+            if is_better {
+                best_neighbor_id = Some(neighbor_id);
+                best_neighbor_dist = neighbor_dist;
+            }
+        }
+
+        // If we found a better neighbor, move to it
+        if let Some(neighbor_id) = best_neighbor_id {
+            // Before moving, update our tracking of the best distance at this layer
+            // The neighbor becomes the new current node
+            current_id = neighbor_id;
+            best_id = neighbor_id;
+            best_dist = compute_dist(current_id)?;
+
+            // Continue at the same layer (we found a better node, check its neighbors too)
+            // We do NOT decrement the layer yet; re-evaluate from the new node.
+            continue;
+        }
+
+        // No better neighbor at this layer; move down to the next layer
+        current_layer -= 1;
+    }
+
+    Ok(best_id)
+
+
+
+
+}
 }
 
 //
