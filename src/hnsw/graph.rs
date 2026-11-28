@@ -1,0 +1,402 @@
+/// Graph-level operations for the HNSW index.
+/// Provides node registration, entry point management, maximum layer tracking,
+/// and graph access and validation.
+
+use crate::vector::Vector;
+use std::collections::{BinaryHeap, HashMap, HashSet};
+
+use crate::hnsw::error::HnswError;
+use crate::hnsw::node::HnswNode;
+use crate::hnsw::config::HnswConfig;
+use crate::search::SearchResult;
+use std::cmp::Ordering;
+
+// Heap entry used for candidate and result queues.
+// Implements Ord using total_cmp on the f32 distance field, so that larger
+// distances are "worse" (greater) and rise to the root of BinaryHeap (max-heap).
+// For equal distances, larger node_id is "worse" (greater).
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct HeapEntry(f32, u64);
+
+// Eq not implemented - relies on PartialEq + Ord without Eq requirement
+
+impl PartialOrd for HeapEntry {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Eq for HeapEntry {}
+
+impl Ord for HeapEntry {
+    fn cmp(&self, other: &Self) -> Ordering {
+        // Larger distance is "greater" (worse), so root of max-heap is worst result.
+        // For equal distances, larger node_id is "greater" (worse).
+        match self.0.partial_cmp(&other.0) {
+            Some(Ordering::Less) => Ordering::Greater,
+            Some(Ordering::Greater) => Ordering::Less,
+            Some(Ordering::Equal) => other.1.cmp(&self.1),
+            None => Ordering::Equal,
+        }
+    }
+}
+
+/// HNSW index representation.
+/// Contains the graph structure, configuration, and metadata.
+#[derive(Debug)]
+pub struct HnswIndex {
+    /// Index configuration.
+    config: HnswConfig,
+    /// Node storage: vector ID -> node.
+    nodes: HashMap<u64, HnswNode>,
+    /// Entry-point node ID (the start point for traversal at layer 0).
+    entry_point: Option<u64>,
+    /// Current maximum graph layer.
+    max_layer: usize,
+    /// Total node count.
+    node_count: usize,
+}
+
+impl HnswIndex {
+    /// Create a new HNSW index with the given configuration.
+    pub fn new(config: HnswConfig) -> Result<Self, HnswError> {
+        let _ = config;
+
+        Ok(HnswIndex {
+            config,
+            nodes: HashMap::new(),
+            entry_point: None,
+            max_layer: 0,
+            node_count: 0,
+        })
+    }
+
+    /// Return the number of stored nodes.
+    pub fn len(&self) -> usize {
+        self.node_count
+    }
+
+    /// Return true if the graph has no nodes.
+    pub fn is_empty(&self) -> bool {
+        self.node_count == 0
+    }
+
+    /// Return the index configuration.
+    pub fn config(&self) -> &HnswConfig {
+        &self.config
+    }
+
+    /// Return the entry-point node ID, if any.
+    pub fn entry_point(&self) -> Option<u64> {
+        self.entry_point
+    }
+
+    /// Return the current maximum graph layer.
+    pub fn max_layer(&self) -> usize {
+        self.max_layer
+    }
+
+    /// Get a node by its vector ID.
+    pub fn get_node(&self, id: u64) -> Result<&HnswNode, HnswError> {
+        self.nodes
+            .get(&id)
+            .ok_or_else(|| HnswError::MissingNode { node_id: id })
+    }
+
+    /// Get neighbors of a node at a specific layer.
+    pub fn get_neighbors(&self, id: u64, layer: usize) -> Result<&HashSet<u64>, HnswError> {
+        let node = self.get_node(id)?;
+        node.get_neighbors(layer).ok_or_else(|| HnswError::InvalidLayer {
+            layer,
+            max_layer: node.max_layer,
+        })
+    }
+
+    /// Get the number of neighbors a node has at a specific layer.
+    pub fn node_count_at_layer(&self, id: u64, layer: usize) -> Result<usize, HnswError> {
+        let node = self.get_node(id)?;
+        Ok(node.neighbor_count_at_layer(layer))
+    }
+
+    /// Internal: Add a node to the graph (private, used during construction).
+    pub(crate) fn add_node(&mut self, node: HnswNode) -> Result<(), HnswError> {
+        let id = node.id;
+
+        if self.nodes.contains_key(&id) {
+            return Err(HnswError::InvalidConfiguration {
+                message: format!("Node with ID {} already exists", id),
+            });
+        }
+
+        if node.neighbors.len() != node.max_layer + 1 {
+            return Err(HnswError::InvalidConfiguration {
+                message: format!(
+                    "Node {} must exist at all layers 0..={}, but has {} layers",
+                    id, node.max_layer, node.neighbors.len()
+                ),
+            });
+        }
+
+        if self.entry_point.is_none() {
+            self.entry_point = Some(id);
+        }
+
+        self.nodes.insert(id, node);
+        self.node_count += 1;
+        Ok(())
+    }
+
+    /// Internal: Set the entry point for the graph.
+    pub(crate) fn set_entry_point(&mut self, id: u64) {
+        self.entry_point = Some(id);
+    }
+
+    /// Internal: Update the maximum graph layer.
+    pub(crate) fn set_max_layer(&mut self, layer: usize) {
+        if layer > self.max_layer {
+            self.max_layer = layer;
+        }
+    }
+}
+
+/// Greedy descent through upper HNSW layers.
+/// Traverses layers from `start_layer` down to layer 1, evaluating neighbors
+/// using distance from the incoming vector. Moves to a neighbor only when it
+/// is strictly better (smaller distance, or equal distance with ascending
+/// node ID as tie-breaker). Returns the final node ID after descending
+/// through all requested layers.
+///
+/// # Errors
+///
+/// Returns `HnswError::MissingNode` if the start node is not found, or
+/// `HnswError::InvalidLayer` if a neighbor reference points to a non-existent
+/// node or a layer that the node does not belong to.
+pub fn greedy_descent(
+    index: &HnswIndex,
+    vector: &Vector,
+    start_node_id: u64,
+    start_layer: usize,
+) -> Result<u64, HnswError> {
+    let start_node = index.get_node(start_node_id)?;
+
+    let effective_layer = start_layer.min(index.max_layer());
+
+    let mut current_id = start_node_id;
+    let mut current_layer = effective_layer;
+
+    let compute_dist = |node_id: u64| -> Result<f32, HnswError> {
+        let node = index.get_node(node_id)?;
+        vector
+            .euclidean_distance(&node.vector)
+            .map_err(|e| HnswError::InvalidConfiguration {
+                message: format!("Distance error: {}", e),
+            })
+    };
+
+    let mut best_dist = compute_dist(current_id)?;
+    let mut best_id = current_id;
+
+    while current_layer >= 1 {
+        let current_node = index.get_node(current_id)?;
+
+        let neighbors = match current_node.get_neighbors(current_layer) {
+            Some(n) => n,
+            None => {
+                current_layer -= 1;
+                continue;
+            }
+        };
+
+        let mut best_neighbor_id: Option<u64> = None;
+        let mut best_neighbor_dist = best_dist;
+
+        for &neighbor_id in neighbors {
+            let neighbor_node = match index.get_node(neighbor_id) {
+                Ok(n) => n,
+                Err(_) => return Err(HnswError::MissingNode { node_id: neighbor_id }),
+            };
+
+            if !neighbor_node.has_neighbor(current_layer, neighbor_id) {
+                return Err(HnswError::InvalidLayer {
+                    layer: current_layer,
+                    max_layer: neighbor_node.max_layer,
+                });
+            }
+
+            let neighbor_dist = match compute_dist(neighbor_id) {
+                Ok(d) => d,
+                Err(_) => continue,
+            };
+
+            let is_better = match neighbor_dist.partial_cmp(&best_neighbor_dist) {
+                Some(Ordering::Less) => true,
+                Some(Ordering::Greater) => false,
+                Some(Ordering::Equal) => {
+                    neighbor_id < best_neighbor_id.unwrap_or(neighbor_id)
+                }
+                None => false,
+            };
+
+            if is_better {
+                best_neighbor_id = Some(neighbor_id);
+                best_neighbor_dist = neighbor_dist;
+            }
+        }
+
+        if let Some(neighbor_id) = best_neighbor_id {
+            current_id = neighbor_id;
+            best_id = neighbor_id;
+            best_dist = compute_dist(current_id)?;
+            continue;
+        }
+
+        current_layer -= 1;
+    }
+
+    Ok(best_id)
+}
+
+/// Layer-level candidate search for HNSW.
+///
+/// Explores the graph layer starting from the entry-point node, using a
+/// bounded best-first search with parameter `ef`. Returns up to `ef` nearest
+/// discovered candidates, ordered by ascending distance with deterministic
+/// tie-breaking by node ID.
+///
+/// # Errors
+///
+/// Returns `HnswError::MissingNode` if the entry-point node is not found.
+/// Returns `HnswError::InvalidLayer` if the requested layer is out of range
+/// for the entry-point node.
+/// Returns `HnswError::InvalidConfiguration` if the query dimension does not
+/// match the index dimension, or if `ef` is not positive.
+pub fn search_layer(
+    index: &HnswIndex,
+    query: &Vector,
+    entry_point: u64,
+    layer: usize,
+    ef: usize,
+) -> Result<Vec<SearchResult>, HnswError> {
+    let entry_node = index.get_node(entry_point)?;
+
+    if layer > entry_node.max_layer {
+        return Err(HnswError::InvalidLayer {
+            layer,
+            max_layer: entry_node.max_layer,
+        });
+    }
+
+    let query_dim = query.dimension();
+    let entry_dim = entry_node.vector.dimension();
+    if query_dim != entry_dim {
+        return Err(HnswError::InvalidConfiguration {
+            message: format!(
+                "Query dimension {} does not match index dimension {}",
+                query_dim, entry_dim
+            ),
+        });
+    }
+
+    if ef == 0 {
+        return Err(HnswError::InvalidConfiguration {
+            message: "ef must be positive".to_string(),
+        });
+    }
+
+    // Min-priority queue of candidates to explore.
+    // BinaryHeap is a max-heap; HeapEntry::cmp makes the "worst" candidate (largest distance)
+    // rise to the top, so pop() gives us the *best* (smallest distance) candidate first.
+    let mut candidate_queue: BinaryHeap<HeapEntry> = BinaryHeap::new();
+
+    // Max-priority queue of best discovered results (worst at root).
+    // HeapEntry::cmp makes larger distance "worse" (greater), so root is worst.
+    let mut result_queue: BinaryHeap<HeapEntry> = BinaryHeap::new();
+
+    let mut visited: HashSet<u64> = HashSet::new();
+
+    let entry_dist = query.euclidean_distance(&entry_node.vector)
+        .map_err(|e| HnswError::InvalidConfiguration {
+            message: format!("Distance error: {}", e),
+        })?;
+
+    candidate_queue.push(HeapEntry(entry_dist, entry_point));
+    result_queue.push(HeapEntry(entry_dist, entry_point));
+    visited.insert(entry_point);
+
+    while let Some(HeapEntry(cand_dist, cand_id)) = candidate_queue.pop() {
+        // Step 1: Check termination condition.
+        // If result_queue.len() == ef and candidate is worse than the worst retained result, terminate.
+        if result_queue.len() == ef {
+            let worst = result_queue.peek().unwrap();
+            match cand_dist.partial_cmp(&worst.0) {
+                Some(Ordering::Greater) => {
+                    break;
+                }
+                Some(Ordering::Equal) => {
+                    if cand_id > worst.1 {
+                        break;
+                    }
+                }
+                Some(Ordering::Less) => {}
+                None => {
+                    break;
+                }
+            }
+        }
+
+        // Step 2: Inspect the candidate's neighbors at the requested layer
+        if let Some(neighbors) = entry_node.get_neighbors(layer) {
+            for &neighbor_id in neighbors {
+                if visited.contains(&neighbor_id) {
+                    continue;
+                }
+
+                visited.insert(neighbor_id);
+
+                let neighbor_node = index.get_node(neighbor_id)?;
+
+                let neighbor_dist = query.euclidean_distance(&neighbor_node.vector)
+                    .map_err(|e| HnswError::InvalidConfiguration {
+                        message: format!("Distance error: {}", e),
+                    })?;
+
+                if result_queue.len() < ef {
+                    candidate_queue.push(HeapEntry(neighbor_dist, neighbor_id));
+                    result_queue.push(HeapEntry(neighbor_dist, neighbor_id));
+                } else {
+                    let worst = result_queue.peek().unwrap();
+                    let is_better = match neighbor_dist.partial_cmp(&worst.0) {
+                        Some(Ordering::Less) => true,
+                        Some(Ordering::Equal) => neighbor_id < worst.1,
+                        Some(Ordering::Greater) => false,
+                        None => false,
+                    };
+
+                    if is_better {
+                        candidate_queue.push(HeapEntry(neighbor_dist, neighbor_id));
+                        result_queue.push(HeapEntry(neighbor_dist, neighbor_id));
+
+                        if result_queue.len() > ef {
+                            
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Extract results from max-heap and sort into ascending order.
+    // Popping from max-heap gives worst-first; reverse to get best-first (ascending).
+    let mut results: Vec<SearchResult> = Vec::with_capacity(result_queue.len());
+    while let Some(HeapEntry(distance, node_id)) = result_queue.pop() {
+        results.push(SearchResult {
+            vector_id: node_id,
+            distance,
+        });
+    }
+    // Popping from max-heap gives worst-first; reverse to get best-first (ascending distance,
+    // then ascending node ID for ties).
+    results.reverse();
+
+    Ok(results)
+}
