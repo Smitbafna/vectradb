@@ -11,6 +11,7 @@ pub struct HnswConfig {
     pub ef_construction: usize,
     /// Reserved for future search usage.
     pub ef_search: usize,
+    pub seed: u64,
 }
 
 impl Default for HnswConfig {
@@ -21,6 +22,7 @@ impl Default for HnswConfig {
             m_max0: 32,
             ef_construction: 40,
             ef_search: 10,
+            seed: 42,
         }
     }
 }
@@ -63,6 +65,7 @@ impl HnswConfig {
             m_max0,
             ef_construction,
             ef_search,
+            seed: 42,
         })
     }
 }

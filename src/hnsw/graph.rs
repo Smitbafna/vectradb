@@ -8,6 +8,7 @@ use std::collections::{BinaryHeap, HashMap, HashSet};
 use crate::hnsw::error::HnswError;
 use crate::hnsw::node::HnswNode;
 use crate::hnsw::config::HnswConfig;
+use crate::hnsw::level::LevelGenerator;
 use crate::search::SearchResult;
 use std::cmp::Ordering;
 
@@ -55,12 +56,21 @@ pub struct HnswIndex {
     max_layer: usize,
     /// Total node count.
     node_count: usize,
+    /// Index vector dimension, set after the first node is inserted.
+    dimension: Option<usize>,
+    /// Deterministic PRNG for generating node levels.
+    level_generator: LevelGenerator,
 }
 
 impl HnswIndex {
     /// Create a new HNSW index with the given configuration.
     pub fn new(config: HnswConfig) -> Result<Self, HnswError> {
-        let _ = config;
+        let level_generator = match LevelGenerator::new(config.seed, config.m, 64) {
+            Ok(r#gen) => r#gen,
+            Err(e) => return Err(HnswError::InvalidConfiguration {
+                message: format!("Level generator error: {}", e),
+            }),
+        };
 
         Ok(HnswIndex {
             config,
@@ -68,6 +78,8 @@ impl HnswIndex {
             entry_point: None,
             max_layer: 0,
             node_count: 0,
+            dimension: None,
+            level_generator,
         })
     }
 
@@ -101,6 +113,11 @@ impl HnswIndex {
         self.nodes
             .get(&id)
             .ok_or_else(|| HnswError::MissingNode { node_id: id })
+    }
+
+    /// Internal: Get a mutable reference to a node by ID.
+    pub(crate) fn get_node_mut(&mut self, id: u64) -> Option<&mut HnswNode> {
+        self.nodes.get_mut(&id)
     }
 
     /// Get neighbors of a node at a specific layer.
@@ -156,6 +173,26 @@ impl HnswIndex {
         if layer > self.max_layer {
             self.max_layer = layer;
         }
+    }
+
+    /// Return the index vector dimension, if set.
+    pub fn dimension(&self) -> Option<usize> {
+        self.dimension
+    }
+
+    /// Set the index vector dimension.
+    pub fn set_dimension(&mut self, dim: Option<usize>) {
+        self.dimension = dim;
+    }
+
+    /// Return a reference to the level generator.
+    pub fn level_generator(&self) -> &LevelGenerator {
+        &self.level_generator
+    }
+
+    /// Mutate the level generator (e.g., after insertion).
+    pub fn set_level_generator(&mut self, r#gen: LevelGenerator) {
+        self.level_generator = r#gen;
     }
 }
 

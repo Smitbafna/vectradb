@@ -3,7 +3,7 @@
 /// A fast, high-quality PRNG that uses only integer arithmetic, suitable for
 /// environments without OS randomness. The state is a single u64 that is
 /// advanced on each call, ensuring deterministic output for identical seeds.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct XorShift64 {
     /// Internal state.
     state: u64,
@@ -61,7 +61,7 @@ impl XorShift64 {
 ///
 /// The generator uses a seeded pseudorandom number generator for deterministic
 /// output. Identical seeds and configurations produce identical level sequences.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct LevelGenerator {
     /// Pre-computed m_L = 1 / ln(m).
     m_l: f64,
