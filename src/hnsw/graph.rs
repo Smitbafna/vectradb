@@ -400,3 +400,110 @@ pub fn search_layer(
 
     Ok(results)
 }
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::vector::Vector;
+    #[test]
+    fn search_layer_single_node_returns_entry_point() {
+        let mut index = HnswIndex::new(crate::hnsw::config::HnswConfig::default()).unwrap();
+        index.add_node(HnswNode::new(1, vec![0.0, 0.0], 0).unwrap());
+        index.set_entry_point(1);
+        let query = Vector::new(1, vec![0.0, 0.0]).unwrap();
+        let result = search_layer(&index, &query, 1, 0, 10).unwrap();
+        assert_eq!(result.len(), 1);
+        assert_eq!(result[0].vector_id, 1);
+        assert!((result[0].distance - 0.0).abs() < 1e-10);
+    }
+    #[test]
+    fn search_layer_missing_entry_point_returns_error() {
+        let index = HnswIndex::new(crate::hnsw::config::HnswConfig::default()).unwrap();
+        let query = Vector::new(1, vec![0.0, 0.0]).unwrap();
+        let result = search_layer(&index, &query, 999, 0, 10);
+        assert!(result.is_err());
+        match result.unwrap_err() {
+            HnswError::MissingNode { node_id } => {
+                assert_eq!(node_id, 999);
+            }
+            other => panic!("Expected MissingNode error, got {:?}", other),
+        }
+    }
+    #[test]
+    fn search_layer_invalid_layer_returns_error() {
+        let mut index = HnswIndex::new(crate::hnsw::config::HnswConfig::default()).unwrap();
+        index.add_node(HnswNode::new(1, vec![0.0, 0.0], 2).unwrap());
+        index.set_entry_point(1);
+        let query = Vector::new(1, vec![0.0, 0.0]).unwrap();
+        let result = search_layer(&index, &query, 1, 5, 10);
+        assert!(result.is_err());
+        match result.unwrap_err() {
+            HnswError::InvalidLayer { layer, max_layer } => {
+                assert_eq!(layer, 5);
+                assert_eq!(max_layer, 2);
+            }
+            other => panic!("Expected InvalidLayer error, got {:?}", other),
+        }
+    }
+    #[test]
+    fn search_layer_dimension_mismatch_returns_error() {
+        let mut index = HnswIndex::new(crate::hnsw::config::HnswConfig::default()).unwrap();
+        index.add_node(HnswNode::new(1, vec![0.0, 0.0], 0).unwrap());
+        index.set_entry_point(1);
+        let query_2d = Vector::new(1, vec![0.0, 0.0]).unwrap();
+        let query_3d = Vector::new(1, vec![0.0, 0.0, 0.0]).unwrap();
+        let result = search_layer(&index, &query_3d, 1, 0, 10);
+        assert!(result.is_err());
+        match result.unwrap_err() {
+            HnswError::InvalidConfiguration { message } => {
+                assert!(message.contains("does not match"), "Error message should mention dimension mismatch");
+            }
+            other => panic!("Expected InvalidConfiguration error, got {:?}", other),
+        }
+        let result = search_layer(&index, &query_2d, 1, 0, 10);
+        assert!(result.is_ok());
+    }
+    #[test]
+    fn search_layer_zero_ef_returns_error() {
+        let mut index = HnswIndex::new(crate::hnsw::config::HnswConfig::default()).unwrap();
+        index.add_node(HnswNode::new(1, vec![0.0, 0.0], 0).unwrap());
+        index.set_entry_point(1);
+        let query = Vector::new(1, vec![0.0, 0.0]).unwrap();
+        let result = search_layer(&index, &query, 1, 0, 0);
+        assert!(result.is_err());
+        match result.unwrap_err() {
+            HnswError::InvalidConfiguration { message } => {
+                assert_eq!(message, "ef must be positive");
+            }
+            other => panic!("Expected InvalidConfiguration error with 'ef must be positive', got {:?}", other),
+        }
+    }
+    #[test]
+    fn search_layer_does_not_mutate_graph() {
+        let mut index = HnswIndex::new(crate::hnsw::config::HnswConfig::default()).unwrap();
+        index.add_node(HnswNode::new(1, vec![0.0, 0.0], 0).unwrap()).unwrap();
+        index.add_node(HnswNode::new(2, vec![1.0, 0.0], 0).unwrap()).unwrap();
+        index.set_entry_point(1);
+
+        let node_count_before = index.len();
+        let entry_point_before = index.entry_point();
+        let max_layer_before = index.max_layer();
+        let node_1_before = index.get_node(1).unwrap().id;
+        let node_2_before = index.get_node(2).unwrap().id;
+        let neighbors_1_before = index.get_neighbors(1, 0).unwrap().clone();
+        let neighbors_2_before = index.get_neighbors(2, 0).unwrap().clone();
+
+        let query = Vector::new(1, vec![0.0, 0.0]).unwrap();
+
+        let result = search_layer(&index, &query, 1, 0, 10).unwrap();
+
+        assert_eq!(index.len(), node_count_before);
+        assert_eq!(index.entry_point(), entry_point_before);
+        assert_eq!(index.max_layer(), max_layer_before);
+        assert_eq!(index.get_node(1).unwrap().id, node_1_before);
+        assert_eq!(index.get_node(2).unwrap().id, node_2_before);
+        assert_eq!(*index.get_neighbors(1, 0).unwrap(), neighbors_1_before);
+        assert_eq!(*index.get_neighbors(2, 0).unwrap(), neighbors_2_before);
+        assert_eq!(result.len(), 1);
+        assert_eq!(result[0].vector_id, 1);
+    }
+}

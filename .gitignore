@@ -1,0 +1,33 @@
+# See https://github.com/github/gitignore/blob/main/Rust.gitignore
+
+# Target directory
+target/
+
+# Log files
+*.log
+
+# OS files
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+.CleanInfo
+EOF
+
+# IDE / Editor settings
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Binary cache (if using sccache)
+sccache/
+
+# Profiling output
+*.gcda
+*.gcno
+
+# Incremental compilation database
+.cargo
