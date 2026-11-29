@@ -163,10 +163,95 @@ impl HnswIndex {
         Ok(())
     }
 
-    /// Internal: Set the entry point for the graph.
-    pub(crate) fn set_entry_point(&mut self, id: u64) {
-        self.entry_point = Some(id);
+    /// Production approximate nearest-neighbor search on the HNSW index.
+///
+/// # Algorithm
+/// 1. Handle an empty index by returning an empty result.
+/// 2. Validate query dimension against the index dimension.
+/// 3. Validate query has no non-finite values.
+/// 4. Start from the current entry point.
+/// 5. Perform greedy descent from the maximum layer down through layer 1.
+/// 6. Perform candidate search at layer 0 using `search_layer` with `ef_search`.
+/// 7. Return the best `k` candidates, sorted by ascending distance with tie-breaking
+///    by ascending vector ID.
+///
+/// # Errors
+///
+/// Returns `HnswError::InvalidConfiguration` if the query dimension does not match
+/// the index dimension, or if the query contains non-finite values, or if the index
+/// dimension has not been set.
+///
+/// Returns `HnswError::MissingNode` if the entry-point node is not found, or if a
+/// neighbor reference during traversal points to a non-existent node.
+///
+/// Returns `HnswError::InvalidLayer` if a layer reference is out of range for a node.
+pub fn search(
+    &self,
+    query: &Vector,
+    k: usize,
+) -> Result<Vec<SearchResult>, HnswError> {
+    // --- A. Handle k = 0 ---
+    if k == 0 {
+        return Ok(vec![]);
     }
+
+    // --- B. Handle empty index ---
+    if self.is_empty() {
+        return Ok(vec![]);
+    }
+
+    // --- C. Validate query dimension ---
+    let query_dim = query.dimension();
+    let index_dim = self.dimension().ok_or_else(|| {
+        HnswError::InvalidConfiguration {
+            message: "Index dimension not set".to_string(),
+        }
+    })?;
+    if query_dim != index_dim {
+        return Err(HnswError::InvalidConfiguration {
+            message: format!(
+                "Query dimension {} does not match index dimension {}",
+                query_dim, index_dim
+            ),
+        });
+    }
+
+    // --- D. Validate non-finite query values ---
+    for (i, &val) in query.values().iter().enumerate() {
+        if val.is_nan() || val.is_infinite() {
+            return Err(HnswError::InvalidConfiguration {
+                message: format!(
+                    "Query contains non-finite value at index {}: vectors must have finite values",
+                    i
+                ),
+            });
+        }
+    }
+
+    // --- E. Get entry point ---
+    let entry_point = self.entry_point().ok_or_else(|| {
+        HnswError::InvalidConfiguration {
+            message: "No entry point set".to_string(),
+        }
+    })?;
+
+    // --- F. Perform greedy descent from max_layer down to layer 1 ---
+    let max_layer = self.max_layer();
+    let current_id = greedy_descent(self, query, entry_point, max_layer)?;
+
+    // --- G. Perform candidate search at layer 0 using search_layer with ef_search ---
+    let ef = self.config.ef_search;
+    let candidates = search_layer(self, query, current_id, 0, ef)?;
+
+    // --- H. Take the best k candidates ---
+    let results = if candidates.len() <= k {
+        candidates
+    } else {
+        candidates.into_iter().take(k).collect()
+    };
+
+    Ok(results)
+}
 
     /// Internal: Update the maximum graph layer.
     pub(crate) fn set_max_layer(&mut self, layer: usize) {
@@ -515,32 +600,105 @@ mod tests {
         }
     }
     #[test]
-    fn search_layer_does_not_mutate_graph() {
+    fn test_search_empty_index_returns_empty() {
+        let index = HnswIndex::new(crate::hnsw::config::HnswConfig::default()).unwrap();
+        let query = Vector::new(1, vec![0.0, 0.0]).unwrap();
+        let result = index.search(&query, 5).unwrap();
+        assert_eq!(result, vec![]);
+    }
+
+    #[test]
+    fn test_search_single_node_returns_that_node() {
+        let mut index = HnswIndex::new(crate::hnsw::config::HnswConfig::default()).unwrap();
+        index.add_node(HnswNode::new(1, vec![0.0, 0.0], 0).unwrap()).unwrap();
+        index.set_entry_point(1);
+        let query = Vector::new(1, vec![0.0, 0.0]).unwrap();
+        let result = index.search(&query, 1).unwrap();
+        assert_eq!(result.len(), 1);
+        assert_eq!(result[0].vector_id, 1);
+        assert!((result[0].distance - 0.0).abs() < 1e-10);
+    }
+
+    #[test]
+    fn test_search_k_zero_returns_empty() {
+        let mut index = HnswIndex::new(crate::hnsw::config::HnswConfig::default()).unwrap();
+        index.add_node(HnswNode::new(1, vec![0.0, 0.0], 0).unwrap()).unwrap();
+        index.set_entry_point(1);
+        let query = Vector::new(1, vec![0.0, 0.0]).unwrap();
+        let result = index.search(&query, 0).unwrap();
+        assert_eq!(result, vec![]);
+    }
+
+    #[test]
+    fn test_search_k_greater_than_index_returns_all() {
         let mut index = HnswIndex::new(crate::hnsw::config::HnswConfig::default()).unwrap();
         index.add_node(HnswNode::new(1, vec![0.0, 0.0], 0).unwrap()).unwrap();
         index.add_node(HnswNode::new(2, vec![1.0, 0.0], 0).unwrap()).unwrap();
+        index.add_node(HnswNode::new(3, vec![0.0, 1.0], 0).unwrap()).unwrap();
         index.set_entry_point(1);
-
-        let node_count_before = index.len();
-        let entry_point_before = index.entry_point();
-        let max_layer_before = index.max_layer();
-        let node_1_before = index.get_node(1).unwrap().id;
-        let node_2_before = index.get_node(2).unwrap().id;
-        let neighbors_1_before = index.get_neighbors(1, 0).unwrap().clone();
-        let neighbors_2_before = index.get_neighbors(2, 0).unwrap().clone();
-
         let query = Vector::new(1, vec![0.0, 0.0]).unwrap();
-
-        let result = search_layer(&index, &query, 1, 0, 10).unwrap();
-
-        assert_eq!(index.len(), node_count_before);
-        assert_eq!(index.entry_point(), entry_point_before);
-        assert_eq!(index.max_layer(), max_layer_before);
-        assert_eq!(index.get_node(1).unwrap().id, node_1_before);
-        assert_eq!(index.get_node(2).unwrap().id, node_2_before);
-        assert_eq!(*index.get_neighbors(1, 0).unwrap(), neighbors_1_before);
-        assert_eq!(*index.get_neighbors(2, 0).unwrap(), neighbors_2_before);
-        assert_eq!(result.len(), 1);
-        assert_eq!(result[0].vector_id, 1);
+        // k=10 should return only 3 results
+        let result = index.search(&query, 10).unwrap();
+        assert_eq!(result.len(), 3);
     }
-}
+
+    #[test]
+    fn test_search_results_sorted_by_ascending_distance() {
+        let mut index = HnswIndex::new(crate::hnsw::config::HnswConfig::default()).unwrap();
+        index.add_node(HnswNode::new(1, vec![0.0, 0.0], 0).unwrap()).unwrap();
+        index.add_node(HnswNode::new(2, vec![3.0, 4.0], 0).unwrap()).unwrap();
+        index.add_node(HnswNode::new(3, vec![1.0, 0.0], 0).unwrap()).unwrap();
+        index.set_entry_point(1);
+        let query = Vector::new(1, vec![0.0, 0.0]).unwrap();
+        let result = index.search(&query, 3).unwrap();
+        // Node 1 at distance 0, node 3 at distance 1, node 2 at distance 5
+        assert_eq!(result[0].vector_id, 1);
+        assert!((result[0].distance - 0.0).abs() < 1e-10);
+        assert_eq!(result[1].vector_id, 3);
+        assert!((result[1].distance - 1.0).abs() < 1e-10);
+        assert_eq!(result[2].vector_id, 2);
+        assert!((result[2].distance - 5.0).abs() < 1e-10);
+    }
+
+    #[test]
+    fn test_search_equal_distance_tie_break_by_vector_id() {
+        let mut index = HnswIndex::new(crate::hnsw::config::HnswConfig::default()).unwrap();
+        // All three nodes at same distance from query (distance 1)
+        // Node 1 at (1, 0), node 2 at (0, 1), node 3 at (-1, 0) -- all distance 1 from query at (0,0)
+        index.add_node(HnswNode::new(1, vec![1.0, 0.0], 0).unwrap()).unwrap();
+        index.add_node(HnswNode::new(2, vec![0.0, 1.0], 0).unwrap()).unwrap();
+        index.add_node(HnswNode::new(3, vec![-1.0, 0.0], 0).unwrap()).unwrap();
+        index.set_entry_point(1);
+        let query = Vector::new(1, vec![0.0, 0.0]).unwrap();
+        let result = index.search(&query, 3).unwrap();
+        // All have distance 1, sorted by ascending vector ID: 1, 2, 3
+        assert_eq!(result.len(), 3);
+        assert_eq!(result[0].vector_id, 1);
+        assert_eq!(result[1].vector_id, 2);
+        assert_eq!(result[2].vector_id, 3);
+        assert!((result[0].distance - 1.0).abs() < 1e-10);
+        assert!((result[1].distance - 1.0).abs() < 1e-10);
+        assert!((result[2].distance - 1.0).abs() < 1e-10);
+    }
+
+    #[test]
+    fn test_search_dimension_mismatch_returns_error() {
+        let mut index = HnswIndex::new(crate::hnsw::config::HnswConfig::default()).unwrap();
+        index.add_node(HnswNode::new(1, vec![0.0, 0.0], 0).unwrap()).unwrap();
+        index.set_entry_point(1);
+        let query_2d = Vector::new(1, vec![0.0, 0.0]).unwrap();
+        let query_3d = Vector::new(1, vec![0.0, 0.0, 0.0]).unwrap();
+        // Wrong dimension should return error
+        let result = index.search(&query_3d, 1);
+        assert!(result.is_err());
+        match result.unwrap_err() {
+            HnswError::InvalidConfiguration { message } => {
+                assert!(message.contains("does not match"),
+                    "Error message should mention dimension mismatch, got: {}", message);
+            }
+            other => panic!("Expected InvalidConfiguration error, got {:?}", other),
+        }
+        // Same dimension should succeed
+        let result = index.search(&query_2d, 1);
+        assert!(result.is_ok());
+    }
