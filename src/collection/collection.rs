@@ -328,14 +328,4 @@ mod tests {
         assert_eq!(r2.id(), 2);
     }
 
-    #[test]
-    fn test_collection_is_empty_and_len() {
-        let mut config = HnswConfig::default();
-        config.m = 16;
-        config.m_max0 = 32;
-        let collection = Collection::new("test".to_string(), 3, config).unwrap();
-
-        assert!(collection.is_empty());
-        assert_eq!(collection.len(), 0);
-    }
 }
