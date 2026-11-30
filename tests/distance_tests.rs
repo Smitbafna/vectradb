@@ -2,7 +2,7 @@
 //!
 //! Run with: `cargo test --test distance_tests`
 
-use vectradb::distance::{dot_product, euclidean_distance, cosine_similarity, DistanceError};
+use vectradb::distance::{DistanceError, cosine_similarity, dot_product, euclidean_distance};
 
 /// Tolerance for floating-point comparisons.
 const TOLERANCE: f32 = 1e-10;
@@ -27,13 +27,7 @@ fn test_dot_product_empty() {
 #[test]
 fn test_dot_product_dimension_mismatch() {
     let err = dot_product(&[1.0, 2.0], &[1.0, 2.0, 3.0]).unwrap_err();
-    assert_eq!(
-        err,
-        DistanceError::DimensionMismatch {
-            left: 2,
-            right: 3
-        }
-    );
+    assert_eq!(err, DistanceError::DimensionMismatch { left: 2, right: 3 });
 }
 
 #[test]
@@ -87,13 +81,7 @@ fn test_euclidean_distance_empty() {
 #[test]
 fn test_euclidean_distance_dimension_mismatch() {
     let err = euclidean_distance(&[1.0, 2.0], &[1.0, 2.0, 3.0]).unwrap_err();
-    assert_eq!(
-        err,
-        DistanceError::DimensionMismatch {
-            left: 2,
-            right: 3
-        }
-    );
+    assert_eq!(err, DistanceError::DimensionMismatch { left: 2, right: 3 });
 }
 
 #[test]
@@ -154,13 +142,7 @@ fn test_cosine_similarity_opposite() {
 #[test]
 fn test_cosine_similarity_dimension_mismatch() {
     let err = cosine_similarity(&[1.0, 2.0], &[1.0, 2.0, 3.0]).unwrap_err();
-    assert_eq!(
-        err,
-        DistanceError::DimensionMismatch {
-            left: 2,
-            right: 3
-        }
-    );
+    assert_eq!(err, DistanceError::DimensionMismatch { left: 2, right: 3 });
 }
 
 #[test]
