@@ -1,9 +1,10 @@
 use crate::collection::error::CollectionError;
-use crate::hnsw::config::HnswConfig;
+use std::cmp::Ordering;
+use crate::hnsw::HnswConfig;
 use crate::store::VectorStore;
 use crate::vector::Vector;
-use crate::hnsw::error::HnswError;
-use crate::hnsw::index::HnswIndex;
+use crate::hnsw::HnswError;
+use crate::hnsw::HnswIndex;
 use crate::search::SearchResult;
 
 /// Convenience re-export of the error type for use in the collection module.
@@ -12,6 +13,8 @@ pub type CollectionResult<T> = Result<T, CollectionError>;
 /// A collection in VectraDB owns its own vector dimension, vector storage,
 /// HNSW index, and configuration. Collections are completely independent:
 /// vectors and graph structure from one collection do not overlap with another.
+#[derive(Clone)]
+#[derive(Debug)]
 pub struct Collection {
     /// Name of the collection (unique identifier)
     name: String,
@@ -47,10 +50,10 @@ impl Collection {
         }
 
         let store = VectorStore::new();
-        let index = match HnswIndex::new(config) {
+        let index = match HnswIndex::new(config.clone()) {
             Ok(idx) => idx,
             Err(e) => return Err(CollectionError::HnswFailure {
-                source: e,
+                source: e.clone(),
                 message: format!("Failed to create HNSW index: {}", e),
             }),
         };
@@ -140,7 +143,7 @@ impl Collection {
                 // Remove from store to maintain consistency (store and index must be consistent).
                 let _ = self.store.remove(id);
                 Err(CollectionError::HnswFailure {
-                    source: e,
+                    source: e.clone(),
                     message: format!("HNSW index insertion failed; vector removed from store for consistency",),
                 })
             }
@@ -151,7 +154,7 @@ impl Collection {
     ///
     /// Returns `None` if no vector with the given ID exists.
     pub fn get(&self, id: u64) -> Option<&Vector> {
-        self.store.get(&id)
+        self.store.get(id)
     }
 
     /// Search the collection's HNSW index for the k nearest neighbors of the query vector.
@@ -179,7 +182,7 @@ impl Collection {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::hnsw::config::HnswConfig;
+    use crate::hnsw::HnswConfig;
 
     #[test]
     fn test_collection_creation_valid() {

@@ -38,7 +38,7 @@ pub enum CollectionError {
     /// An underlying HNSW index failure.
     HnswFailure {
         /// The underlying HNSW error source.
-        source: crate::hnsw::error::HnswError,
+        source: crate::hnsw::HnswError,
         /// Human-readable description.
         message: String,
     },

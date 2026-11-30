@@ -45,6 +45,7 @@ impl Ord for HeapEntry {
 /// HNSW index representation.
 /// Contains the graph structure, configuration, and metadata.
 #[derive(Debug)]
+#[derive(Clone)]
 pub struct HnswIndex {
     /// Index configuration.
     config: HnswConfig,
@@ -99,7 +100,11 @@ impl HnswIndex {
     }
 
     /// Return the entry-point node ID, if any.
-    pub fn entry_point(&self) -> Option<u64> {
+        /// Set the entry-point node ID.
+    pub fn set_entry_point(&mut self, id: u64) {
+        self.entry_point = Some(id);
+    }
+pub fn entry_point(&self) -> Option<u64> {
         self.entry_point
     }
 
@@ -726,7 +731,7 @@ fn test_search_missing_entry_point_returns_error() {
     let query = Vector::new(1, vec![0.0, 0.0]).unwrap();
     // Empty index returns early with Ok(vec![]), not an error for entry point
     let result = index.search(&query, 1);
-    assert_eq!(result, vec![]);
+    assert_eq!(result, Ok(vec![]))
 }
 
 #[test]
@@ -775,7 +780,7 @@ fn test_search_deterministic_same_query() {
 fn test_search_two_indexes_same_seed() {
     let config = crate::hnsw::config::HnswConfig::new(16, 32, 40, 10).unwrap();
     let mut index1 = HnswIndex::new(config).unwrap();
-    let mut index2 = HnswIndex::new(config).unwrap();
+    let mut index2 = HnswIndex::new(HnswConfig::default()).unwrap();
 
     index1.add_node(HnswNode::new(1, vec![0.0, 0.0], 0).unwrap()).unwrap();
     index1.add_node(HnswNode::new(2, vec![1.0, 0.0], 0).unwrap()).unwrap();
@@ -791,4 +796,5 @@ fn test_search_two_indexes_same_seed() {
     let result1 = index1.search(&query, 3).unwrap();
     let result2 = index2.search(&query, 3).unwrap();
     assert_eq!(result1, result2);
+}
 }

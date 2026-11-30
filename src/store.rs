@@ -31,6 +31,7 @@ impl std::error::Error for StoreError {}
 
 use crate::vector::Vector;
 
+#[derive(Clone, Debug)]
 pub struct VectorStore {
     store: std::collections::HashMap<u64, Vector>,
     dimension: Option<usize>,

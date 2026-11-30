@@ -1,4 +1,6 @@
 use crate::collection::collection::Collection;
+use crate::vector::Vector;
+use crate::hnsw::HnswConfig;
 use crate::collection::error::CollectionError;
 
 /// Manager that owns and multiple collections.
@@ -53,7 +55,7 @@ impl CollectionManager {
 
         // Create the collection and insert into the manager
         let collection = Collection::new(name.clone(), dimension, config)?;
-        self.collections.insert(name, collection);
+        self.collections.insert(name.clone(), collection);
 
         Ok(self.collections.get(&name).unwrap().clone())
     }
@@ -111,11 +113,16 @@ impl CollectionManager {
     pub fn is_empty(&self) -> bool {
         self.collections.is_empty()
     }
+
+    /// Check whether a collection with the given name exists.
+    pub fn contains_collection(&self, name: &str) -> bool {
+        self.collections.contains_key(name)
+    }
 }
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::hnsw::config::HnswConfig;
+    use crate::hnsw::HnswConfig;
 
     #[test]
     fn test_manager_create_and_retrieve_collection() {
@@ -137,7 +144,7 @@ mod tests {
         let config = HnswConfig::default();
 
         let _ = manager.create_collection("test".to_string(), 3, config).unwrap();
-        let err = manager.create_collection("test".to_string(), 3, config);
+        let err = manager.create_collection("test".to_string(), 3, config.clone());
         assert!(matches!(
             err,
             Err(CollectionError::DuplicateCollectionName { .. })
@@ -204,8 +211,8 @@ mod tests {
         let config_a = HnswConfig::default();
         let config_b = HnswConfig::default();
 
-        let col_a = manager.create_collection("dim3".to_string(), 3, config_a).unwrap();
-        let col_b = manager.create_collection("dim5".to_string(), 5, config_b).unwrap();
+        let mut col_a = manager.create_collection("dim3".to_string(), 3, config_a).unwrap();
+        let mut col_b = manager.create_collection("dim5".to_string(), 5, config_b).unwrap();
 
         assert_eq!(col_a.dimension(), 3);
         assert_eq!(col_b.dimension(), 5);
@@ -214,11 +221,11 @@ mod tests {
 
     #[test]
     fn test_manager_same_vector_id_allowed_in_separate_collections() {
-        let mut manager = CollectionManager::new();
+    let mut manager = CollectionManager::new();
         let config = HnswConfig::default();
 
-        let col_a = manager.create_collection("col_a".to_string(), 3, config).unwrap();
-        let col_b = manager.create_collection("col_b".to_string(), 3, config).unwrap();
+        let mut col_a = manager.create_collection("col_a".to_string(), 3, config).unwrap();
+        let mut col_b = manager.create_collection("col_b".to_string(), 3, config.clone()).unwrap();
 
         // Same vector ID in different collections should be allowed
         let v = Vector::new(42, vec![1.0, 2.0, 3.0]).unwrap();
@@ -274,5 +281,230 @@ mod tests {
         let mutable = manager.get_collection_mut("test").unwrap();
         // Modify the collection through the mutable reference
         assert_eq!(mutable.name(), "test");
+    }
+
+    #[test]
+    fn test_manager_collection_isolation_same_vector_id() {
+        let mut manager = CollectionManager::new();
+        let config = HnswConfig::default();
+
+        let mut col_a = manager.create_collection("col_a".to_string(), 3, config).unwrap();
+        let mut col_b = manager.create_collection("col_b".to_string(), 3, config).unwrap();
+
+        let v = Vector::new(42, vec![1.0, 2.0, 3.0]).unwrap();
+        col_a.insert(v.clone()).unwrap();
+        col_b.insert(v).unwrap();
+
+        assert_eq!(col_a.len(), 1);
+        assert_eq!(col_b.len(), 1);
+    }
+
+    #[test]
+    fn test_manager_collection_isolation_independent_contents() {
+        let mut manager = CollectionManager::new();
+        let config_a = HnswConfig::default();
+        let config_b = HnswConfig::default();
+
+        let mut col_a = manager.create_collection("col_a".to_string(), 3, config_a).unwrap();
+        let mut col_b = manager.create_collection("col_b".to_string(), 3, config_b).unwrap();
+
+        let v_a = Vector::new(1, vec![1.0, 2.0, 3.0]).unwrap();
+        let v_b = Vector::new(2, vec![4.0, 5.0, 6.0]).unwrap();
+        col_a.insert(v_a).unwrap();
+        col_b.insert(v_b).unwrap();
+
+        // Each collection only has its own vector
+        assert_eq!(col_a.get(1), None);
+        assert_eq!(col_a.get(2), None);
+        assert_eq!(col_b.get(1), None);
+        assert_eq!(col_b.get(2), None);
+        assert_eq!(col_a.get(1), Some(&v_a));
+        assert_eq!(col_b.get(2), Some(&v_b));
+    }
+
+    #[test]
+    fn test_manager_collection_isolation_different_dimensions() {
+        let mut manager = CollectionManager::new();
+        let config_3 = HnswConfig::default();
+        let config_5 = HnswConfig::default();
+
+        let mut col_3 = manager.create_collection("dim3".to_string(), 3, config_3).unwrap();
+        let mut col_5 = manager.create_collection("dim5".to_string(), 5, config_5).unwrap();
+
+        // Verify dimensions
+        assert_eq!(col_3.dimension(), 3);
+        assert_eq!(col_5.dimension(), 5);
+
+        // Try inserting wrong dimension into col_3 - should fail
+        let wrong_dim = Vector::new(1, vec![1.0, 2.0]).unwrap();
+        let result = col_3.insert(wrong_dim);
+        assert!(matches!(result, Err(CollectionError::VectorDimensionMismatch { .. })));
+        assert_eq!(col_3.len(), 0);
+
+        // Insert correct dimension into col_5
+        let v_5 = Vector::new(1, vec![1.0, 2.0, 3.0, 4.0, 5.0]).unwrap();
+        col_5.insert(v_5).unwrap();
+        assert_eq!(col_5.len(), 1);
+    }
+
+    #[test]
+    fn test_manager_collection_isolation_hnsw_config_differ() {
+        let mut manager = CollectionManager::new();
+        let config_m16 = HnswConfig::default();
+        let mut config_m8 = HnswConfig::default();
+        config_m8.m = 8;
+        config_m8.m_max0 = 16;
+
+        let mut col_m16 = manager.create_collection("m16".to_string(), 3, config_m16).unwrap();
+        let mut col_m8 = manager.create_collection("m8".to_string(), 3, config_m8).unwrap();
+
+        // Both have dimension 3 but different HNSW configs
+        assert_eq!(col_m16.config().m, 16);
+        assert_eq!(col_m8.config().m, 8);
+    }
+
+    #[test]
+    fn test_manager_collection_isolation_insert_one_preserves_other() {
+        let mut manager = CollectionManager::new();
+        let config = HnswConfig::default();
+
+        let mut col_a = manager.create_collection("col_a".to_string(), 3, config).unwrap();
+        let mut col_b = manager.create_collection("col_b".to_string(), 3, config).unwrap();
+
+        let v = Vector::new(1, vec![1.0, 2.0, 3.0]).unwrap();
+        col_a.insert(v).unwrap();
+
+        // col_b should still be empty
+        assert_eq!(col_a.len(), 1);
+        assert_eq!(col_b.len(), 0);
+        assert!(col_b.is_empty());
+    }
+
+    #[test]
+    fn test_manager_collection_isolation_delete_one_preserves_other() {
+        let mut manager = CollectionManager::new();
+        let config = HnswConfig::default();
+
+        manager.create_collection("col_a".to_string(), 3, config).unwrap();
+        manager.create_collection("col_b".to_string(), 3, config).unwrap();
+
+        // Delete col_a
+        let result = manager.delete_collection("col_a");
+        assert!(result.is_ok());
+        assert_eq!(manager.list_collections().len(), 1);
+        assert_eq!(manager.list_collections()[0], "col_b");
+
+        // col_b should still exist and be operational
+        let retrieved = manager.get_collection("col_b").unwrap();
+        assert_eq!(retrieved.name(), "col_b");
+    }
+
+    #[test]
+    fn test_manager_collection_isolation_recreate_deleted() {
+        let mut manager = CollectionManager::new();
+        let config = HnswConfig::default();
+
+        // Create and delete a collection
+        manager.create_collection("temp".to_string(), 3, config).unwrap();
+        assert_eq!(manager.list_collections().len(), 1);
+        manager.delete_collection("temp").unwrap();
+        assert_eq!(manager.list_collections().len(), 0);
+
+        // Recreate with same name - should work and start empty
+        let recreated = manager.create_collection("temp".to_string(), 3, config).unwrap();
+        assert_eq!(recreated.name(), "temp");
+        assert_eq!(recreated.len(), 0);
+        assert!(recreated.is_empty());
+
+        // Should be able to add vectors to the recreated collection
+        let v = Vector::new(1, vec![1.0, 2.0, 3.0]).unwrap();
+        assert!(recreated.insert(v).is_ok());
+        assert_eq!(recreated.len(), 1);
+    }
+
+    #[test]
+    fn test_manager_lifecycle_empty_creation() {
+        let mut manager = CollectionManager::new();
+        let config = HnswConfig::default();
+
+        // Create empty collection
+        let col = manager.create_collection("empty".to_string(), 3, config).unwrap();
+        assert!(col.is_empty());
+        assert_eq!(col.len(), 0);
+    }
+
+    #[test]
+    fn test_manager_lifecycle_insert_then_retrieve() {
+        let mut manager = CollectionManager::new();
+        let config = HnswConfig::default();
+
+        let col = manager.create_collection("test".to_string(), 3, config).unwrap();
+        let v = Vector::new(1, vec![1.0, 2.0, 3.0]).unwrap();
+        col.insert(v).unwrap();
+
+        // Retrieve and verify
+        let retrieved = manager.get_collection("test").unwrap();
+        assert_eq!(retrieved.len(), 1);
+        let got = retrieved.get(1);
+        assert!(got.is_some());
+        assert_eq!(got.unwrap().id(), 1);
+    }
+
+    #[test]
+    fn test_manager_lifecycle_search_through_collection() {
+        let mut manager = CollectionManager::new();
+        let mut config = HnswConfig::default();
+        config.m = 16;
+        config.m_max0 = 32;
+
+        let mut col = manager.create_collection("searchable".to_string(), 3, config).unwrap();
+
+        let v1 = Vector::new(1, vec![1.0, 2.0, 3.0]).unwrap();
+        let v2 = Vector::new(2, vec![4.0, 5.0, 6.0]).unwrap();
+        col.insert(v1).unwrap();
+        col.insert(v2).unwrap();
+
+        let query = Vector::new(1, vec![1.0, 2.0, 3.0]).unwrap();
+        let results = col.search(&query, 2).unwrap();
+        assert_eq!(results.len(), 2);
+    }
+
+    #[test]
+    fn test_manager_lifecycle_delete_unknown_name() {
+        let mut manager = CollectionManager::new();
+        let config = HnswConfig::default();
+
+        let result = manager.delete_collection("unknown");
+        assert!(matches!(result, Err(CollectionError::CollectionNotFound { .. })));
+    }
+
+    #[test]
+    fn test_manager_lifecycle_duplicate_creation_rejection() {
+        let mut manager = CollectionManager::new();
+        let config = HnswConfig::default();
+
+        manager.create_collection("dup".to_string(), 3, config).unwrap();
+
+        let err = manager.create_collection("dup".to_string(), 3, config);
+        assert!(matches!(err, Err(CollectionError::DuplicateCollectionName { .. })));
+    }
+
+    #[test]
+    fn test_manager_lifecycle_manager_unchanged_after_failed_operation() {
+        let mut manager = CollectionManager::new();
+        let config = HnswConfig::default();
+
+        // Failed creation should not modify the manager
+        let err = manager.create_collection("".to_string(), 3, config);
+        assert!(matches!(err, Err(CollectionError::InvalidCollectionName { .. })));
+        assert_eq!(manager.list_collections().len(), 0);
+
+        let err = manager.create_collection("test".to_string(), 0, config);
+        assert!(matches!(err, Err(CollectionError::InvalidDimension { .. })));
+        assert_eq!(manager.list_collections().len(), 0);
+
+        let err = manager.create_collection("test".to_string(), 3, config);
+        assert!(matches!(err, Err(CollectionError::DuplicateCollectionName { .. })));
+        assert_eq!(manager.list_collections().len(), 0);
     }
 }
