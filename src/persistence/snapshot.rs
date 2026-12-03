@@ -213,27 +213,31 @@ fn compute_checksum_from_payload(
 }
 
 /// Serialize a snapshot to a JSON string.
-pub fn to_json_string(snapshot: &Snapshot) -> Result<String, serde_json::Error> {
-    serde_json::to_string(snapshot)
+pub fn to_json_string(snapshot: &Snapshot) -> Result<String, PersistenceError> {
+    Ok(serde_json::to_string(snapshot)?)
 }
 
 /// Deserialize a snapshot from a JSON string.
-pub fn from_json_string(text: &str) -> Result<Snapshot, serde_json::Error> {
-    // Validate format version
-    let snapshot: Snapshot = serde_json::from_str(text)?;
+pub fn from_json_string(text: &str) -> Result<Snapshot, PersistenceError> {
+    let snapshot: Snapshot = serde_json::from_str(text).map_err(|e| PersistenceError::Serialize {
+        source: e,
+        operation: "deserialize snapshot".to_string(),
+    })?;
 
     if snapshot.format_version != SNAPSHOT_FORMAT_VERSION {
-        return Err(serde_json::Error::invalid_format(
-            &format!("Unsupported format version: {}", snapshot.format_version),
-        ));
+        return Err(PersistenceError::UnsupportedVersion {
+            found: snapshot.format_version,
+            minimum: SNAPSHOT_FORMAT_VERSION,
+            maximum: SNAPSHOT_FORMAT_VERSION,
+        });
     }
 
-    // Validate snapshot contents
     if let Some(reason) = snapshot.validate() {
-        return Err(serde_json::Error::invalid_format(reason));
+        return Err(PersistenceError::InvalidSnapshot {
+            reason: reason.to_string(),
+        });
     }
 
-    // Verify checksum
     let computed = compute_checksum_from_payload(
         &snapshot.format_version,
         &snapshot.collection_name,
@@ -242,9 +246,11 @@ pub fn from_json_string(text: &str) -> Result<Snapshot, serde_json::Error> {
         &snapshot.vectors,
     );
     if computed != snapshot.checksum {
-        return Err(serde_json::Error::invalid_format(
-            "Checksum verification failed",
-        ));
+        return Err(PersistenceError::ChecksumMismatch {
+            artifact: "snapshot".to_string(),
+            found: computed,
+            expected: snapshot.checksum,
+        });
     }
 
     Ok(snapshot)

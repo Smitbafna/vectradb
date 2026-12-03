@@ -2,26 +2,24 @@
 #[derive(Debug, PartialEq)]
 pub enum DistanceError {
     /// The input vectors have different lengths.
-    DimensionMismatch {
-        left: usize,
-        right: usize,
-    },
+    DimensionMismatch { left: usize, right: usize },
     /// A zero-norm vector was encountered (typically in cosine similarity).
     ZeroVector,
     /// Input contained a non-finite floating-point value (NaN or Inf).
     NonFinite,
     /// A calculated result is finite but cannot be represented as a finite f32.
-    ResultOutOfRange {
-        computed: f64,
-        maximum: f64,
-    },
+    ResultOutOfRange { computed: f64, maximum: f64 },
 }
 
 impl std::fmt::Display for DistanceError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             DistanceError::DimensionMismatch { left, right } => {
-                write!(f, "DimensionMismatch: left has {} dimensions, right has {}", left, right)
+                write!(
+                    f,
+                    "DimensionMismatch: left has {} dimensions, right has {}",
+                    left, right
+                )
             }
             DistanceError::ZeroVector => write!(f, "ZeroVector: input vector has zero norm"),
             DistanceError::NonFinite => write!(f, "NonFinite: input contained NaN or infinity"),

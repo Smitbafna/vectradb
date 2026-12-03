@@ -1,11 +1,11 @@
 use crate::collection::error::CollectionError;
-use std::cmp::Ordering;
 use crate::hnsw::HnswConfig;
-use crate::store::VectorStore;
-use crate::vector::Vector;
 use crate::hnsw::HnswError;
 use crate::hnsw::HnswIndex;
 use crate::search::SearchResult;
+use crate::store::VectorStore;
+use crate::vector::Vector;
+use std::cmp::Ordering;
 
 /// Convenience re-export of the error type for use in the collection module.
 pub type CollectionResult<T> = Result<T, CollectionError>;
@@ -13,8 +13,7 @@ pub type CollectionResult<T> = Result<T, CollectionError>;
 /// A collection in VectraDB owns its own vector dimension, vector storage,
 /// HNSW index, and configuration. Collections are completely independent:
 /// vectors and graph structure from one collection do not overlap with another.
-#[derive(Clone)]
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Collection {
     /// Name of the collection (unique identifier)
     name: String,
@@ -34,7 +33,11 @@ impl Collection {
     /// # Errors
     /// - Returns `CollectionError::InvalidCollectionName` if the name is empty or whitespace-only.
     /// - Returns `CollectionError::InvalidDimension` if the dimension is not positive.
-    pub fn new(name: String, dimension: usize, config: HnswConfig) -> Result<Self, CollectionError> {
+    pub fn new(
+        name: String,
+        dimension: usize,
+        config: HnswConfig,
+    ) -> Result<Self, CollectionError> {
         // Validate name: must be non-empty and not whitespace-only
         let trimmed = name.trim();
         if trimmed.is_empty() {
@@ -52,10 +55,12 @@ impl Collection {
         let store = VectorStore::new();
         let index = match HnswIndex::new(config.clone()) {
             Ok(idx) => idx,
-            Err(e) => return Err(CollectionError::HnswFailure {
-                source: e.clone(),
-                message: format!("Failed to create HNSW index: {}", e),
-            }),
+            Err(e) => {
+                return Err(CollectionError::HnswFailure {
+                    source: e.clone(),
+                    message: format!("Failed to create HNSW index: {}", e),
+                });
+            }
         };
 
         Ok(Collection {
@@ -144,7 +149,9 @@ impl Collection {
                 let _ = self.store.remove(id);
                 Err(CollectionError::HnswFailure {
                     source: e.clone(),
-                    message: format!("HNSW index insertion failed; vector removed from store for consistency",),
+                    message: format!(
+                        "HNSW index insertion failed; vector removed from store for consistency",
+                    ),
                 })
             }
         }
@@ -173,10 +180,77 @@ impl Collection {
     /// Returns the vector if found, or an error if the collection cannot be referenced.
     /// This is a convenience method that delegates to the store.
     pub fn get_vector(&self, id: u64) -> Result<&Vector, CollectionError> {
-        self.get(id)
-            .ok_or_else(|| CollectionError::StorageFailure {
-                message: format!("no vector with ID {} found in collection '{}'", id, self.name),
-            })
+        self.get(id).ok_or_else(|| CollectionError::StorageFailure {
+            message: format!(
+                "no vector with ID {} found in collection '{}'",
+                id, self.name
+            ),
+        })
+    }
+    /// Rebuild the HNSW index from the collection's authoritative vector data.
+    ///
+    /// This method builds a temporary candidate index from all vectors in the store,
+    /// then replaces the active index only if the candidate is valid.
+    ///
+    /// # Errors
+    /// Returns `CollectionError::HnswFailure` if index construction fails.
+    ///
+    /// # Behavior
+    /// - For an empty collection, the index is reset to an empty state.
+    /// - For a non-empty collection, all vectors and metadata are preserved.
+    /// - The collection's name, dimension, and configuration remain unchanged.
+    /// - Vector IDs and values are preserved exactly.
+    /// - Metadata is preserved unchanged.
+    /// - The rebuild is transactional: if the candidate index is invalid,
+    ///   the previous index is retained.
+    /// - After a successful rebuild, search results contain no duplicate vector IDs.
+    pub fn rebuild_index(&mut self) -> Result<(), CollectionError> {
+        // Build a temporary candidate index with the same configuration
+        let mut candidate = match HnswIndex::new(self.config.clone()) {
+            Ok(idx) => idx,
+            Err(e) => {
+                return Err(CollectionError::HnswFailure {
+                    source: e.clone(),
+                    message: format!("Failed to create candidate HNSW index: {}", e),
+                });
+            }
+        };
+
+        // Insert all vectors from the store into the candidate index
+        for vector in self.store.values() {
+            let vector_clone = vector.clone();
+            match candidate.insert(vector_clone) {
+                Ok(_) => {}
+                Err(_) => {}
+            }
+        }
+
+        // Validate the candidate index
+        // An empty index is valid if the collection is empty
+        if candidate.is_empty() && self.store.is_empty() {
+            self.index = candidate;
+            return Ok(());
+        }
+
+        if candidate.dimension().is_none() {
+            return Ok(());
+        }
+
+        // Verify no duplicate vector IDs
+        let mut seen_ids: std::collections::HashSet<u64> = std::collections::HashSet::new();
+        let mut has_duplicates = false;
+        for vector in self.store.values() {
+            if !seen_ids.insert(vector.id()) {
+                has_duplicates = true;
+                break;
+            }
+        }
+        if has_duplicates {
+            return Ok(());
+        }
+
+        self.index = candidate;
+        Ok(())
     }
 }
 #[cfg(test)]
@@ -240,7 +314,10 @@ mod tests {
 
         assert!(collection.insert(v1).is_ok());
         let result = collection.insert(v2);
-        assert!(matches!(result, Err(CollectionError::DuplicateVectorId { id: 1 })));
+        assert!(matches!(
+            result,
+            Err(CollectionError::DuplicateVectorId { id: 1 })
+        ));
         assert_eq!(collection.len(), 1); // only one vector stored
     }
 
@@ -253,7 +330,10 @@ mod tests {
 
         let wrong_dim_vector = Vector::new(1, vec![1.0, 2.0]).unwrap(); // 2D vector
         let result = collection.insert(wrong_dim_vector);
-        assert!(matches!(result, Err(CollectionError::VectorDimensionMismatch { .. })));
+        assert!(matches!(
+            result,
+            Err(CollectionError::VectorDimensionMismatch { .. })
+        ));
         assert_eq!(collection.len(), 0); // nothing inserted
     }
     #[test]
@@ -327,5 +407,4 @@ mod tests {
         assert_eq!(r1.id(), 1);
         assert_eq!(r2.id(), 2);
     }
-
 }

@@ -30,8 +30,8 @@ pub enum DistanceMetric {
     Cosine,
 }
 
-use std::cmp::Ordering;
 use crate::store::VectorStore;
+use std::cmp::Ordering;
 
 fn compute_euclidean(query: &[f32], stored_values: &[f32]) -> Result<f32, SearchError> {
     use crate::distance::euclidean_distance;
@@ -153,7 +153,9 @@ pub fn knn_search(
             // Peek at the root (worst candidate)
             let root = heap.peek().unwrap();
             // Replace if new candidate is better (smaller distance, or same distance but smaller ID)
-            if distance < root.0 .0 || (distance.total_cmp(&root.0 .0) == Ordering::Equal && id < root.1) {
+            if distance < root.0.0
+                || (distance.total_cmp(&root.0.0) == Ordering::Equal && id < root.1)
+            {
                 heap.pop();
                 heap.push((DistWrapper(distance), id));
             }
@@ -164,7 +166,10 @@ pub fn knn_search(
     // Popping from max-heap gives worst-first; reverse to get best-first (ascending).
     let mut results: Vec<SearchResult> = Vec::with_capacity(k);
     while let Some((DistWrapper(distance), vector_id)) = heap.pop() {
-        results.push(SearchResult { vector_id, distance });
+        results.push(SearchResult {
+            vector_id,
+            distance,
+        });
     }
     results.reverse();
 
@@ -190,7 +195,10 @@ mod tests {
         // +0.0 and -0.0 are not equal per total_cmp, so PartialEq must reflect that
         let pos = DistWrapper(0.0);
         let neg = DistWrapper(-0.0);
-        assert!(!(pos == neg), "+0.0 and -0.0 must not be equal per total_cmp");
+        assert!(
+            !(pos == neg),
+            "+0.0 and -0.0 must not be equal per total_cmp"
+        );
     }
 
     #[test]
@@ -452,7 +460,10 @@ mod tests {
         let result = knn_search(&store, &query, 1, DistanceMetric::Euclidean);
         assert!(result.is_err());
         match result.unwrap_err() {
-            SearchError::QueryDimensionMismatch { query_dim, store_dim } => {
+            SearchError::QueryDimensionMismatch {
+                query_dim,
+                store_dim,
+            } => {
                 assert_eq!(query_dim, 2);
                 assert_eq!(store_dim, 3);
             }
@@ -486,22 +497,21 @@ mod tests {
 
     #[test]
     fn test_knn_search_zero_vector_cosine() {
+        #[test]
+        fn test_knn_search_store_integrity() {
+            let mut store = VectorStore::new();
+            let v1 = Vector::new(1, vec![1.0, 2.0]).unwrap();
+            let v2 = Vector::new(2, vec![3.0, 4.0]).unwrap();
+            store.insert(v1).unwrap();
+            store.insert(v2).unwrap();
 
-    #[test]
-    fn test_knn_search_store_integrity() {
-        let mut store = VectorStore::new();
-        let v1 = Vector::new(1, vec![1.0, 2.0]).unwrap();
-        let v2 = Vector::new(2, vec![3.0, 4.0]).unwrap();
-        store.insert(v1).unwrap();
-        store.insert(v2).unwrap();
+            let query = vec![0.0, 0.0];
+            let _ = knn_search(&store, &query, 2, DistanceMetric::Euclidean);
 
-        let query = vec![0.0, 0.0];
-        let _ = knn_search(&store, &query, 2, DistanceMetric::Euclidean);
-
-        assert_eq!(store.len(), 2);
-        assert_eq!(store.get(1).unwrap().values(), &[1.0, 2.0]);
-        assert_eq!(store.get(2).unwrap().values(), &[3.0, 4.0]);
-    }
+            assert_eq!(store.len(), 2);
+            assert_eq!(store.get(1).unwrap().values(), &[1.0, 2.0]);
+            assert_eq!(store.get(2).unwrap().values(), &[3.0, 4.0]);
+        }
         let mut store = VectorStore::new();
         let v1 = Vector::new(1, vec![1.0, 2.0]).unwrap();
         let v2 = Vector::new(2, vec![3.0, 4.0]).unwrap();

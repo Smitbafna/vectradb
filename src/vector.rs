@@ -42,9 +42,15 @@ pub enum VectorError {
 impl std::fmt::Display for VectorError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            VectorError::EmptyVector => write!(f, "EmptyVector: vector must contain at least one element"),
+            VectorError::EmptyVector => {
+                write!(f, "EmptyVector: vector must contain at least one element")
+            }
             VectorError::NonFiniteValue { index } => {
-                write!(f, "NonFiniteValue at index {}: vector elements must be finite (not NaN or infinity)", index)
+                write!(
+                    f,
+                    "NonFiniteValue at index {}: vector elements must be finite (not NaN or infinity)",
+                    index
+                )
             }
         }
     }

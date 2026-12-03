@@ -1,13 +1,13 @@
-/// Insertion-related operations for the HNSW index.
-use crate::vector::Vector;
-use crate::hnsw::error::HnswError;
-use crate::hnsw::node::HnswNode;
 use crate::hnsw::config::HnswConfig;
+use crate::hnsw::error::HnswError;
 use crate::hnsw::graph::HnswIndex;
 use crate::hnsw::graph::greedy_descent;
-use crate::hnsw::level::LevelGenerator;
 use crate::hnsw::graph::search_layer;
+use crate::hnsw::level::LevelGenerator;
 use crate::hnsw::neighbors::select_neighbors_heuristic;
+use crate::hnsw::node::HnswNode;
+/// Insertion-related operations for the HNSW index.
+use crate::vector::Vector;
 
 impl HnswIndex {
     pub fn insert(&mut self, vector: Vector) -> Result<(), HnswError> {
@@ -32,7 +32,8 @@ impl HnswIndex {
         let new_node_level = gen_clone.generate_level();
 
         // --- C. Create the new node ---
-        let mut new_node = match HnswNode::new(vector_id, vector.values().to_vec(), new_node_level) {
+        let mut new_node = match HnswNode::new(vector_id, vector.values().to_vec(), new_node_level)
+        {
             Ok(n) => n,
             Err(e) => return Err(e),
         };
@@ -70,7 +71,8 @@ impl HnswIndex {
             let m = self.config().m;
             let m_max0 = self.config().m_max0;
             let neighbor_count = if layer == 0 { m_max0 } else { m };
-            let selected = select_neighbors_heuristic(&self, &query, &candidate_ids, neighbor_count)?;
+            let selected =
+                select_neighbors_heuristic(&self, &query, &candidate_ids, neighbor_count)?;
 
             // Connect the new node bidirectionally to selected neighbors.
             // Layer 0 respects m_max0; upper layers respect m.

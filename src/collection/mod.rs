@@ -1,3 +1,3 @@
-pub mod error;
 pub mod collection;
+pub mod error;
 pub mod manager;

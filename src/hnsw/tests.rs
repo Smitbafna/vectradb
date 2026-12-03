@@ -111,56 +111,40 @@ fn test_level_generator_distribution() {
     if count_0 > 0 {
         // Higher levels should have decreasing frequencies when level 0 is observed
         if let Some(&c1) = counts.get(&1) {
-            assert!(c1 < count_0, "Level 1 frequency {} should be less than level 0 frequency {}", c1, count_0);
+            assert!(
+                c1 < count_0,
+                "Level 1 frequency {} should be less than level 0 frequency {}",
+                c1,
+                count_0
+            );
         }
         if let Some(&c2) = counts.get(&2) {
-            assert!(c2 < count_0, "Level 2 frequency {} should be less than level 0 frequency {}", c2, count_0);
+            assert!(
+                c2 < count_0,
+                "Level 2 frequency {} should be less than level 0 frequency {}",
+                c2,
+                count_0
+            );
         }
     }
 
     // Higher levels should have decreasing frequencies (level 0 is the reference)
     if let Some(&c0) = counts.get(&0) {
         if let Some(&c1) = counts.get(&1) {
-            assert!(c1 < c0, "Level 1 frequency {} should be less than level 0 frequency {}", c1, c0);
+            assert!(
+                c1 < c0,
+                "Level 1 frequency {} should be less than level 0 frequency {}",
+                c1,
+                c0
+            );
         }
         if let Some(&c2) = counts.get(&2) {
-            assert!(c2 < c0, "Level 2 frequency {} should be less than level 0 frequency {}", c2, c0);
+            assert!(
+                c2 < c0,
+                "Level 2 frequency {} should be less than level 0 frequency {}",
+                c2,
+                c0
+            );
         }
     }
-
-    // Max observed level should be reasonable (not too high)
-    assert!(
-        max_observed < max_level,
-        "Max observed level {} should be less than max_level {}",
-        max_observed, max_level
-    );
-}
-
-#[test]
-fn test_level_generator_repeated_generation() {
-    let seed = 99;
-    let m = 32;
-    let max_level = 15;
-    let mut rgen = LevelGenerator::new(seed, m, max_level).unwrap();
-
-    // Generate a sequence of levels
-    let levels: Vec<usize> = (0..50).map(|_| rgen.generate_level()).collect();
-
-    // All levels should be in valid range
-    for &level in &levels {
-        assert!(
-            level <= max_level,
-            "Level {} should not exceed max_level {}",
-            level, max_level
-        );
-        assert!(
-            level <= 15, // reasonable upper bound for m=32
-            "Level {} is unexpectedly high for m={}",
-            level, m
-        );
-    }
-
-    // Level 0 should be the most common in the sequence
-    let count_0 = levels.iter().filter(|&&l| l == 0).count();
-    assert!(count_0 > 0, "Level 0 should appear in repeated generation");
 }

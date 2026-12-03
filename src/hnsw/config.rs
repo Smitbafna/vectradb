@@ -33,7 +33,12 @@ impl HnswConfig {
     /// # Errors
     ///
     /// Returns `HnswError::InvalidConfiguration` if any parameter is invalid.
-    pub fn new(m: usize, m_max0: usize, ef_construction: usize, ef_search: usize) -> Result<Self, HnswError> {
+    pub fn new(
+        m: usize,
+        m_max0: usize,
+        ef_construction: usize,
+        ef_search: usize,
+    ) -> Result<Self, HnswError> {
         if m == 0 {
             return Err(HnswError::InvalidConfiguration {
                 message: "m must be non-zero".to_string(),

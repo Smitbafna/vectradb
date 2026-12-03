@@ -23,12 +23,19 @@ impl std::fmt::Display for HnswError {
                 write!(f, "MissingNode: node {} not found", node_id)
             }
             HnswError::InvalidLayer { layer, max_layer } => {
-                write!(f, "InvalidLayer: layer {} out of range (max {})", layer, max_layer)
+                write!(
+                    f,
+                    "InvalidLayer: layer {} out of range (max {})",
+                    layer, max_layer
+                )
             }
             HnswError::SelfReference { node_id } => {
                 write!(f, "SelfReference: node {} references itself", node_id)
             }
-            HnswError::DuplicateNeighbor { node_id, neighbor_id } => {
+            HnswError::DuplicateNeighbor {
+                node_id,
+                neighbor_id,
+            } => {
                 write!(
                     f,
                     "DuplicateNeighbor: node {} has duplicate neighbor {}",

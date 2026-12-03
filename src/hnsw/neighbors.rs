@@ -1,8 +1,8 @@
-/// Neighbor-related operations and distance-based neighbor handling.
-use crate::vector::Vector;
-use crate::hnsw::error::HnswError;
 use crate::hnsw::HnswIndex;
 use crate::hnsw::HnswNode;
+use crate::hnsw::error::HnswError;
+/// Neighbor-related operations and distance-based neighbor handling.
+use crate::vector::Vector;
 use std::cmp::Ordering;
 
 /// Operations for managing neighbors in the HNSW graph.
@@ -108,10 +108,11 @@ pub fn select_neighbors_heuristic(
         }
 
         // Calculate distance from query to candidate
-        let dist = query.euclidean_distance(&node.vector)
-            .map_err(|e| HnswError::InvalidConfiguration {
+        let dist = query.euclidean_distance(&node.vector).map_err(|e| {
+            HnswError::InvalidConfiguration {
                 message: format!("Distance error: {}", e),
-            })?;
+            }
+        })?;
 
         // Skip duplicate candidate IDs
         if seen.contains(&cand_id) {
@@ -123,13 +124,11 @@ pub fn select_neighbors_heuristic(
     }
 
     // Sort by ascending distance, breaking ties by ascending node ID
-    candidate_dists.sort_by(|a, b| {
-        match a.1.partial_cmp(&b.1) {
-            Some(Ordering::Less) => Ordering::Less,
-            Some(Ordering::Greater) => Ordering::Greater,
-            Some(Ordering::Equal) => a.0.cmp(&b.0),
-            None => Ordering::Equal,
-        }
+    candidate_dists.sort_by(|a, b| match a.1.partial_cmp(&b.1) {
+        Some(Ordering::Less) => Ordering::Less,
+        Some(Ordering::Greater) => Ordering::Greater,
+        Some(Ordering::Equal) => a.0.cmp(&b.0),
+        None => Ordering::Equal,
     });
 
     // Apply the diversity heuristic
@@ -199,7 +198,9 @@ mod tests {
     #[test]
     fn test_select_neighbors_heuristic_single_candidate() {
         let mut index = HnswIndex::new(HnswConfig::default()).unwrap();
-        index.add_node(HnswNode::new(1, vec![0.0, 0.0], 0).unwrap()).unwrap();
+        index
+            .add_node(HnswNode::new(1, vec![0.0, 0.0], 0).unwrap())
+            .unwrap();
         let query = Vector::new(1, vec![0.0, 0.0]).unwrap();
         let candidates: &[u64] = &[1];
         let result = select_neighbors_heuristic(&index, &query, candidates, 5).unwrap();
@@ -218,9 +219,15 @@ mod tests {
     #[test]
     fn test_select_neighbors_heuristic_max_count_limits() {
         let mut index = HnswIndex::new(HnswConfig::default()).unwrap();
-        index.add_node(HnswNode::new(1, vec![0.0, 0.0], 0).unwrap()).unwrap();
-        index.add_node(HnswNode::new(2, vec![1.0, 0.0], 0).unwrap()).unwrap();
-        index.add_node(HnswNode::new(3, vec![0.0, 1.0], 0).unwrap()).unwrap();
+        index
+            .add_node(HnswNode::new(1, vec![0.0, 0.0], 0).unwrap())
+            .unwrap();
+        index
+            .add_node(HnswNode::new(2, vec![1.0, 0.0], 0).unwrap())
+            .unwrap();
+        index
+            .add_node(HnswNode::new(3, vec![0.0, 1.0], 0).unwrap())
+            .unwrap();
         let query = Vector::new(1, vec![0.0, 0.0]).unwrap();
         let candidates: &[u64] = &[1, 2, 3];
         let result = select_neighbors_heuristic(&index, &query, candidates, 2).unwrap();
@@ -234,9 +241,15 @@ mod tests {
         // Node 1 at (1, 0) - distance 1 from query
         // Node 2 at (0, 2) - distance 2 from query, pairwise with node 1: sqrt(5) > 2
         // Node 3 at (-2, 0) - distance 3 from query, pairwise with node 1: 3, pairwise with node 2: sqrt(8) > 3
-        index.add_node(HnswNode::new(1, vec![1.0, 0.0], 0).unwrap()).unwrap();
-        index.add_node(HnswNode::new(2, vec![0.0, 2.0], 0).unwrap()).unwrap();
-        index.add_node(HnswNode::new(3, vec![-2.0, 0.0], 0).unwrap()).unwrap();
+        index
+            .add_node(HnswNode::new(1, vec![1.0, 0.0], 0).unwrap())
+            .unwrap();
+        index
+            .add_node(HnswNode::new(2, vec![0.0, 2.0], 0).unwrap())
+            .unwrap();
+        index
+            .add_node(HnswNode::new(3, vec![-2.0, 0.0], 0).unwrap())
+            .unwrap();
         let query = Vector::new(1, vec![0.0, 0.0]).unwrap();
         let candidates: &[u64] = &[1, 2, 3];
         // Sorted by distance: 1 (dist 1), 2 (dist 2), 3 (dist 3)
@@ -250,9 +263,15 @@ mod tests {
         let mut index = HnswIndex::new(HnswConfig::default()).unwrap();
         // All three candidates at same distance from query (distance 1)
         // Node 1 at (1, 0), Node 2 at (0, 1), Node 3 at (-1, 0) -- all distance 1 from query at (0,0)
-        index.add_node(HnswNode::new(1, vec![1.0, 0.0], 0).unwrap()).unwrap();
-        index.add_node(HnswNode::new(2, vec![0.0, 1.0], 0).unwrap()).unwrap();
-        index.add_node(HnswNode::new(3, vec![-1.0, 0.0], 0).unwrap()).unwrap();
+        index
+            .add_node(HnswNode::new(1, vec![1.0, 0.0], 0).unwrap())
+            .unwrap();
+        index
+            .add_node(HnswNode::new(2, vec![0.0, 1.0], 0).unwrap())
+            .unwrap();
+        index
+            .add_node(HnswNode::new(3, vec![-1.0, 0.0], 0).unwrap())
+            .unwrap();
         let query = Vector::new(1, vec![0.0, 0.0]).unwrap();
         let candidates: &[u64] = &[1, 2, 3];
         // All have distance 1 from query. Sorted by ascending distance (all 1), then by ascending node ID: 1, 2, 3
@@ -264,8 +283,12 @@ mod tests {
     #[test]
     fn test_select_neighbors_heuristic_duplicate_candidates() {
         let mut index = HnswIndex::new(HnswConfig::default()).unwrap();
-        index.add_node(HnswNode::new(1, vec![0.0, 0.0], 0).unwrap()).unwrap();
-        index.add_node(HnswNode::new(2, vec![1.0, 0.0], 0).unwrap()).unwrap();
+        index
+            .add_node(HnswNode::new(1, vec![0.0, 0.0], 0).unwrap())
+            .unwrap();
+        index
+            .add_node(HnswNode::new(2, vec![1.0, 0.0], 0).unwrap())
+            .unwrap();
         let query = Vector::new(1, vec![0.0, 0.0]).unwrap();
         let candidates: &[u64] = &[1, 1];
         let result = select_neighbors_heuristic(&index, &query, candidates, 5).unwrap();
@@ -285,7 +308,9 @@ mod tests {
     #[test]
     fn test_select_neighbors_heuristic_dimension_mismatch_returns_error() {
         let mut index = HnswIndex::new(HnswConfig::default()).unwrap();
-        index.add_node(HnswNode::new(1, vec![0.0, 0.0], 0).unwrap()).unwrap();
+        index
+            .add_node(HnswNode::new(1, vec![0.0, 0.0], 0).unwrap())
+            .unwrap();
         let query_2d = Vector::new(1, vec![0.0, 0.0]).unwrap();
         let query_3d = Vector::new(1, vec![0.0, 0.0, 0.0]).unwrap();
         let candidates: &[u64] = &[1];
@@ -298,14 +323,19 @@ mod tests {
     #[test]
     fn test_select_neighbors_heuristic_deterministic_across_runs() {
         let mut index = HnswIndex::new(HnswConfig::default()).unwrap();
-        index.add_node(HnswNode::new(1, vec![0.0, 0.0], 0).unwrap()).unwrap();
-        index.add_node(HnswNode::new(2, vec![1.0, 0.0], 0).unwrap()).unwrap();
-        index.add_node(HnswNode::new(3, vec![0.0, 1.0], 0).unwrap()).unwrap();
+        index
+            .add_node(HnswNode::new(1, vec![0.0, 0.0], 0).unwrap())
+            .unwrap();
+        index
+            .add_node(HnswNode::new(2, vec![1.0, 0.0], 0).unwrap())
+            .unwrap();
+        index
+            .add_node(HnswNode::new(3, vec![0.0, 1.0], 0).unwrap())
+            .unwrap();
         let query = Vector::new(1, vec![0.0, 0.0]).unwrap();
         let candidates: &[u64] = &[1, 2, 3];
         let result1 = select_neighbors_heuristic(&index, &query, candidates, 5).unwrap();
         let result2 = select_neighbors_heuristic(&index, &query, candidates, 5).unwrap();
         assert_eq!(result1, result2);
     }
-
 }

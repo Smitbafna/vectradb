@@ -1,20 +1,19 @@
 /// Error type for vector store operations.
 #[derive(Debug, Clone, PartialEq)]
 pub enum StoreError {
-    DuplicateId {
-        id: u64,
-    },
-    DimensionMismatch {
-        expected: usize,
-        actual: usize,
-    },
+    DuplicateId { id: u64 },
+    DimensionMismatch { expected: usize, actual: usize },
 }
 
 impl std::fmt::Display for StoreError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             StoreError::DuplicateId { id } => {
-                write!(f, "DuplicateId: a vector with ID {} already exists in the store", id)
+                write!(
+                    f,
+                    "DuplicateId: a vector with ID {} already exists in the store",
+                    id
+                )
             }
             StoreError::DimensionMismatch { expected, actual } => {
                 write!(
@@ -49,9 +48,7 @@ impl VectorStore {
         let dim = vector.dimension();
 
         if self.store.contains_key(&vector.id()) {
-            return Err(StoreError::DuplicateId {
-                id: vector.id(),
-            });
+            return Err(StoreError::DuplicateId { id: vector.id() });
         }
 
         match &self.dimension {
@@ -164,7 +161,13 @@ mod tests {
         store.insert(vector1).unwrap();
         let vector2 = Vector::new(2, vec![1.0, 2.0]).unwrap();
         let result = store.insert(vector2);
-        assert!(matches!(result, Err(StoreError::DimensionMismatch { expected: 3, actual: 2 })));
+        assert!(matches!(
+            result,
+            Err(StoreError::DimensionMismatch {
+                expected: 3,
+                actual: 2
+            })
+        ));
         assert_eq!(store.len(), 1);
     }
 
@@ -258,7 +261,13 @@ mod tests {
         assert_eq!(store.len(), 0);
         let vector2 = Vector::new(2, vec![1.0, 2.0]).unwrap();
         let result = store.insert(vector2);
-        assert!(matches!(result, Err(StoreError::DimensionMismatch { expected: 3, actual: 2 })));
+        assert!(matches!(
+            result,
+            Err(StoreError::DimensionMismatch {
+                expected: 3,
+                actual: 2
+            })
+        ));
     }
 
     #[test]
@@ -276,7 +285,13 @@ mod tests {
 
         let vector3 = Vector::new(3, vec![1.0, 2.0]).unwrap();
         let result2 = store.insert(vector3);
-        assert!(matches!(result2, Err(StoreError::DimensionMismatch { expected: 3, actual: 2 })));
+        assert!(matches!(
+            result2,
+            Err(StoreError::DimensionMismatch {
+                expected: 3,
+                actual: 2
+            })
+        ));
         assert_eq!(store.len(), 1);
     }
 
