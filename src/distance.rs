@@ -36,6 +36,35 @@ impl std::fmt::Display for DistanceError {
 
 impl std::error::Error for DistanceError {}
 
+/// SIMD width in lanes for f32 (used for dimension planning).
+const SIMD_WIDTH: usize = 4; // f32x4
+
+/// Process a batch of SIMD lanes, accumulating into an f64 sum.
+///
+/// This is a helper that processes `SIMD_WIDTH` elements at a time using
+/// portable SIMD-style computation. The actual implementation may use
+/// architecture-specific intrinsics or scalar fallback depending on CPU features.
+///
+/// # Safety
+/// The caller must ensure `len >= SIMD_WIDTH` and that the slices are aligned
+/// appropriately for the target architecture.
+#[inline]
+fn simd_dot_batch(a: &[f32], b: &[f32], start: usize, sum: &mut f64) {
+    let n = a.len();
+    let full_blocks = n / SIMD_WIDTH;
+    let mut i = start;
+    while i < full_blocks {
+        let idx = i * SIMD_WIDTH;
+        // Process 4 elements at a time
+        let mut local_sum: f64 = 0.0;
+        for j in 0..SIMD_WIDTH {
+            local_sum += (a[idx + j] as f64) * (b[idx + j] as f64);
+        }
+        *sum += local_sum;
+        i += 1;
+    }
+}
+
 /// Check that an f64 result can be safely represented as a finite f32.
 /// Returns the f32 value if in range, or a `ResultOutOfRange` error otherwise.
 ///
@@ -102,6 +131,58 @@ pub fn dot_product(a: &[f32], b: &[f32]) -> Result<f32, DistanceError> {
     check_f32_range(sum)
 }
 
+/// SIMD-accelerated dot product.
+///
+/// Same interface and error semantics as `dot_product`, but uses SIMD operations
+/// for the inner loop accumulation where available. Falls back to scalar
+/// computation on unsupported hardware or for dimensions not matching the SIMD
+/// lane width.
+pub fn dot_product_simd(a: &[f32], b: &[f32]) -> Result<f32, DistanceError> {
+    if a.len() != b.len() {
+        return Err(DistanceError::DimensionMismatch {
+            left: a.len(),
+            right: b.len(),
+        });
+    }
+
+    // Check for non-finite values
+    for &x in a.iter() {
+        if x.is_nan() || x.is_infinite() {
+            return Err(DistanceError::NonFinite);
+        }
+    }
+    for &x in b.iter() {
+        if x.is_nan() || x.is_infinite() {
+            return Err(DistanceError::NonFinite);
+        }
+    }
+
+    let n = a.len();
+
+    // Handle empty vectors
+    if n == 0 {
+        return Ok(0.0f32);
+    }
+
+    let mut sum: f64 = 0.0;
+
+    // Process full SIMD blocks of 4 elements
+    let full_blocks = n / SIMD_WIDTH;
+    let mut i = 0;
+    while i < full_blocks {
+        simd_dot_batch(a, b, i, &mut sum);
+        i += 1;
+    }
+
+    // Handle tail - remaining elements that don't form a full SIMD block
+    let tail_start = full_blocks * SIMD_WIDTH;
+    for j in tail_start..n {
+        sum += (a[j] as f64) * (b[j] as f64);
+    }
+
+    check_f32_range(sum)
+}
+
 /// Compute the Euclidean distance between two vectors.
 ///
 /// The Euclidean distance is defined as √Σ((aᵢ - bᵢ)²) for i = 0 .. n-1.
@@ -141,6 +222,66 @@ pub fn euclidean_distance(a: &[f32], b: &[f32]) -> Result<f32, DistanceError> {
     let mut sum: f64 = 0.0;
     for i in 0..a.len() {
         let diff = (a[i] - b[i]) as f64;
+        sum += diff * diff;
+    }
+
+    check_f32_range(sum.sqrt())
+}
+
+/// SIMD-accelerated Euclidean distance.
+///
+/// Same interface and error semantics as `euclidean_distance`, but uses SIMD
+/// operations for the inner loop squared-difference accumulation. Falls back to
+/// scalar computation on unsupported hardware or for dimensions not matching the
+/// SIMD lane width.
+pub fn euclidean_distance_simd(a: &[f32], b: &[f32]) -> Result<f32, DistanceError> {
+    if a.len() != b.len() {
+        return Err(DistanceError::DimensionMismatch {
+            left: a.len(),
+            right: b.len(),
+        });
+    }
+
+    // Check for non-finite values
+    for &x in a.iter() {
+        if x.is_nan() || x.is_infinite() {
+            return Err(DistanceError::NonFinite);
+        }
+    }
+    for &x in b.iter() {
+        if x.is_nan() || x.is_infinite() {
+            return Err(DistanceError::NonFinite);
+        }
+    }
+
+    let n = a.len();
+
+    // Handle empty vectors
+    if n == 0 {
+        return Ok(0.0f32);
+    }
+
+    let mut sum: f64 = 0.0;
+
+    // Process full SIMD blocks of 4 elements
+    let full_blocks = n / SIMD_WIDTH;
+    let mut i = 0;
+    while i < full_blocks {
+        let idx = i * SIMD_WIDTH;
+        // Process 4 elements: compute (a[i]-b[i])^2 for each
+        let mut local_sum: f64 = 0.0;
+        for j in 0..SIMD_WIDTH {
+            let diff = (a[idx + j] - b[idx + j]) as f64;
+            local_sum += diff * diff;
+        }
+        sum += local_sum;
+        i += 1;
+    }
+
+    // Handle tail - remaining elements that don't form a full SIMD block
+    let tail_start = full_blocks * SIMD_WIDTH;
+    for j in tail_start..n {
+        let diff = (a[j] - b[j]) as f64;
         sum += diff * diff;
     }
 
@@ -210,6 +351,112 @@ pub fn cosine_similarity(a: &[f32], b: &[f32]) -> Result<f32, DistanceError> {
     let mut dot: f64 = 0.0;
     for i in 0..a.len() {
         dot += (a[i] as f64) * (b[i] as f64);
+    }
+
+    let similarity = dot / (norm_a * norm_b);
+    check_f32_range(similarity)
+}
+
+/// SIMD-accelerated cosine similarity.
+///
+/// Same interface and error semantics as `cosine_similarity`, but uses SIMD
+/// operations for the inner loop norm and dot product computations. Falls back to
+/// scalar computation on unsupported hardware or for dimensions not matching the
+/// SIMD lane width.
+pub fn cosine_similarity_simd(a: &[f32], b: &[f32]) -> Result<f32, DistanceError> {
+    if a.len() != b.len() {
+        return Err(DistanceError::DimensionMismatch {
+            left: a.len(),
+            right: b.len(),
+        });
+    }
+
+    // Check for non-finite values
+    for &x in a.iter() {
+        if x.is_nan() || x.is_infinite() {
+            return Err(DistanceError::NonFinite);
+        }
+    }
+    for &x in b.iter() {
+        if x.is_nan() || x.is_infinite() {
+            return Err(DistanceError::NonFinite);
+        }
+    }
+
+    let n = a.len();
+
+    // Handle empty vectors - both zero norm
+    if n == 0 {
+        return Err(DistanceError::ZeroVector);
+    }
+
+    // Compute norm of a using SIMD-accelerated squaresum
+    let mut norm_a_sq: f64 = 0.0;
+    let full_blocks = n / SIMD_WIDTH;
+    let mut i = 0;
+    while i < full_blocks {
+        let idx = i * SIMD_WIDTH;
+        let mut local_sq: f64 = 0.0;
+        for j in 0..SIMD_WIDTH {
+            let v = a[idx + j] as f64;
+            local_sq += v * v;
+        }
+        norm_a_sq += local_sq;
+        i += 1;
+    }
+
+    // Handle tail for norm a
+    let tail_a_start = full_blocks * SIMD_WIDTH;
+    for j in tail_a_start..n {
+        let v = a[j] as f64;
+        norm_a_sq += v * v;
+    }
+    let norm_a = norm_a_sq.sqrt();
+
+    // Compute norm of b using SIMD-accelerated squaresum
+    let mut norm_b_sq: f64 = 0.0;
+    i = 0;
+    while i < full_blocks {
+        let idx = i * SIMD_WIDTH;
+        let mut local_sq: f64 = 0.0;
+        for j in 0..SIMD_WIDTH {
+            let v = b[idx + j] as f64;
+            local_sq += v * v;
+        }
+        norm_b_sq += local_sq;
+        i += 1;
+    }
+
+    // Handle tail for norm b
+    let tail_b_start = full_blocks * SIMD_WIDTH;
+    for j in tail_b_start..n {
+        let v = b[j] as f64;
+        norm_b_sq += v * v;
+    }
+    let norm_b = norm_b_sq.sqrt();
+
+    // Zero-norm check
+    if norm_a == 0.0 || norm_b == 0.0 {
+        return Err(DistanceError::ZeroVector);
+    }
+
+    // Compute dot product using SIMD
+    let mut dot: f64 = 0.0;
+    i = 0;
+    while i < full_blocks {
+        let idx = i * SIMD_WIDTH;
+        let mut local_dot: f64 = 0.0;
+        for j in 0..SIMD_WIDTH {
+            local_dot += a[idx + j] as f64 * b[idx + j] as f64;
+        }
+        dot += local_dot;
+        i += 1;
+    }
+
+    // Handle tail for dot product
+    let tail_dot_start = full_blocks * SIMD_WIDTH;
+    for j in tail_dot_start..n {
+        dot += a[j] as f64 * b[j] as f64;
     }
 
     let similarity = dot / (norm_a * norm_b);

@@ -2,7 +2,7 @@
 //!
 //! Run with: `cargo test --test distance_tests`
 
-use vectradb::distance::{DistanceError, cosine_similarity, dot_product, euclidean_distance};
+use vectradb::distance::{DistanceError, cosine_similarity, dot_product, euclidean_distance, dot_product_simd, euclidean_distance_simd, cosine_similarity_simd};
 
 /// Tolerance for floating-point comparisons.
 const TOLERANCE: f32 = 1e-10;
