@@ -349,8 +349,8 @@ mod tests {
         assert_eq!(col_a.get(2), None);
         assert_eq!(col_b.get(1), None);
         assert_eq!(col_b.get(2), None);
-        assert_eq!(col_a.get(1), Some(&v_a));
-        assert_eq!(col_b.get(2), Some(&v_b));
+        assert_eq!(col_a.get(1), Some(v_a.clone()));
+        assert_eq!(col_b.get(2), Some(v_b.clone()));
     }
 
     #[test]
