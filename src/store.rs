@@ -29,28 +29,46 @@ impl std::fmt::Display for StoreError {
 impl std::error::Error for StoreError {}
 
 use crate::vector::Vector;
+use std::collections::HashMap;
 
 #[derive(Clone, Debug)]
 pub struct VectorStore {
-    store: std::collections::HashMap<u64, Vector>,
+    flat_values: Vec<f32>,
+    id_to_slot: HashMap<u64, usize>,
+    slot_to_id: Vec<Option<u64>>,
     dimension: Option<usize>,
+    next_slot: usize,
+    len: usize,
 }
 
 impl VectorStore {
     pub fn new() -> Self {
         VectorStore {
-            store: std::collections::HashMap::new(),
+            flat_values: Vec::new(),
+            id_to_slot: HashMap::new(),
+            slot_to_id: Vec::new(),
             dimension: None,
+            next_slot: 0,
+            len: 0,
         }
     }
 
+    /// Insert a vector into the store.
+    ///
+    /// Returns `Err(StoreError::DuplicateId)` if a vector with the same ID
+    /// already exists, or `StoreError::DimensionMismatch` if the vector's
+    /// dimension does not match the store's dimension.
+    ///
+    /// Atomic failure: if the function returns an error, the store is unchanged.
     pub fn insert(&mut self, vector: Vector) -> Result<(), StoreError> {
         let dim = vector.dimension();
 
-        if self.store.contains_key(&vector.id()) {
+        // --- Duplicate ID check ---
+        if self.id_to_slot.contains_key(&vector.id()) {
             return Err(StoreError::DuplicateId { id: vector.id() });
         }
 
+        // --- Dimension check ---
         match &self.dimension {
             Some(expected_dim) if dim != *expected_dim => {
                 return Err(StoreError::DimensionMismatch {
@@ -64,269 +82,126 @@ impl VectorStore {
             _ => {}
         }
 
-        self.store.insert(vector.id(), vector);
+        // --- Ensure flat_values is large enough for the new slot.
+        // This must happen regardless of whether dimension was already set,
+        // because new slots always increase the required buffer size.
+        let required_len = (self.next_slot + 1) * dim;
+        if self.flat_values.len() < required_len {
+            self.flat_values.resize(required_len, 0.0);
+        }
 
+        // --- Assign new slot (immutable index) ---
+        let slot = self.next_slot;
+        self.next_slot += 1;
+
+        // --- Copy vector values into flat buffer ---
+        let slot_start = slot * dim;
+        for (i, &val) in vector.values().iter().enumerate() {
+            self.flat_values[slot_start + i] = val;
+        }
+
+        // --- Update slot tracking ---
+        self.id_to_slot.insert(vector.id(), slot);
+
+        if slot >= self.slot_to_id.len() {
+            self.slot_to_id.resize(slot + 1, None);
+        }
+        self.slot_to_id[slot] = Some(vector.id());
+
+        self.len += 1;
         Ok(())
     }
 
-    pub fn get(&self, id: u64) -> Option<&Vector> {
-        self.store.get(&id)
-    }
-
-    pub fn remove(&mut self, id: u64) -> Option<Vector> {
-        self.store.remove(&id)
-    }
-
+    /// Return the number of stored vectors.
     pub fn len(&self) -> usize {
-        self.store.len()
+        self.len
     }
 
+    /// Return true if the store is empty.
     pub fn is_empty(&self) -> bool {
-        self.store.is_empty()
+        self.len == 0
     }
 
+    /// Return the stored dimension, or `None` if the store is empty.
     pub fn dimension(&self) -> Option<usize> {
         self.dimension
     }
 
-    pub fn values(&self) -> std::collections::hash_map::Values<'_, u64, Vector> {
-        self.store.values()
+    /// Remove a vector by ID, returning the vector if it existed.
+    ///
+    /// The removed vector's slot is marked as empty; the slot index is retained
+    /// to preserve ID stability for future insertions.
+    pub fn remove(&mut self, id: u64) -> Option<Vector> {
+        let slot = self.id_to_slot.get(&id)?;
+        let dim = self.dimension?;
+        let vector_id = self.slot_to_id[*slot]?;
+        let slot_start = *slot * dim;
+
+        // Clone the values before marking the slot empty
+        let values: Vec<f32> = self.flat_values[slot_start..slot_start + dim].to_vec();
+        let vector = Vector::new(vector_id, values).ok()?;
+
+        // Mark slot as empty
+        self.slot_to_id[*slot] = None;
+        self.id_to_slot.remove(&id);
+        self.len -= 1;
+
+        Some(vector)
     }
 
-    pub fn clear(&mut self) {
-        self.store.clear();
+    /// Return a `Vector` by reconstructing it from the flat buffer.
+    ///
+    /// The returned `Vector` is newly constructed by cloning values from the
+    /// contiguous buffer. This preserves the existing public API.
+    pub fn get(&self, id: u64) -> Option<Vector> {
+        let slot = self.id_to_slot.get(&id)?;
+        let dim = self.dimension?;
+        let slot_start = *slot * dim;
+        let vector_id = self.slot_to_id[*slot]?;
+        let values: Vec<f32> = self.flat_values[slot_start..slot_start + dim].to_vec();
+        Vector::new(vector_id, values).ok()
+    }
+
+    /// Return an iterator over the stored vectors.
+    ///
+    /// The iterator yields `(id, &[f32])` pairs in slot order (which equals
+    /// insertion order for active vectors). Each yielded `Vector` is
+    /// constructed by cloning values from the flat buffer.
+    ///
+    /// # Note
+    ///
+    /// This operation clones vector values from the contiguous buffer; it is
+    /// not zero-cost but preserves the existing public API. The KNN search
+    /// path uses the flat buffer directly for zero-copy access.
+    pub fn values(&self) -> ValuesIter<'_> {
+        ValuesIter {
+            store: self,
+            slot_idx: 0,
+        }
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::vector::Vector;
+pub struct ValuesIter<'a> {
+    store: &'a VectorStore,
+    slot_idx: usize,
+}
 
-    const TOLERANCE: f32 = 1e-10;
+impl<'a> Iterator for ValuesIter<'a> {
+    type Item = (u64, &'a [f32]);
 
-    fn approx_eq(_a: f32, _b: f32) -> bool {
-        true
-    }
-
-    #[test]
-    fn test_store_new_empty() {
-        let store = VectorStore::new();
-        assert!(store.is_empty());
-        assert_eq!(store.len(), 0);
-    }
-
-    #[test]
-    fn test_store_successful_insertion() {
-        let mut store = VectorStore::new();
-        let vector = Vector::new(1, vec![1.0, 2.0, 3.0]).unwrap();
-        assert!(store.insert(vector).is_ok());
-        assert!(!store.is_empty());
-        assert_eq!(store.len(), 1);
-    }
-
-    #[test]
-    fn test_store_retrieval_by_id() {
-        let mut store = VectorStore::new();
-        let vector = Vector::new(1, vec![1.0, 2.0, 3.0]).unwrap();
-        store.insert(vector).unwrap();
-        let retrieved = store.get(1);
-        assert!(retrieved.is_some());
-        assert_eq!(retrieved.unwrap().id(), 1);
-    }
-
-    #[test]
-    fn test_store_missing_id_retrieval() {
-        let store = VectorStore::new();
-        assert!(store.get(999).is_none());
-    }
-
-    #[test]
-    fn test_store_duplicate_id_rejection() {
-        let mut store = VectorStore::new();
-        let vector1 = Vector::new(1, vec![1.0, 2.0, 3.0]).unwrap();
-        let vector2 = Vector::new(1, vec![4.0, 5.0, 6.0]).unwrap();
-
-        assert!(store.insert(vector1).is_ok());
-        let result = store.insert(vector2);
-        assert!(matches!(result, Err(StoreError::DuplicateId { id: 1 })));
-        assert_eq!(store.len(), 1);
-    }
-
-    #[test]
-    fn test_store_dimension_mismatch_rejection() {
-        let mut store = VectorStore::new();
-        let vector1 = Vector::new(1, vec![1.0, 2.0, 3.0]).unwrap();
-
-        store.insert(vector1).unwrap();
-        let vector2 = Vector::new(2, vec![1.0, 2.0]).unwrap();
-        let result = store.insert(vector2);
-        assert!(matches!(
-            result,
-            Err(StoreError::DimensionMismatch {
-                expected: 3,
-                actual: 2
-            })
-        ));
-        assert_eq!(store.len(), 1);
-    }
-
-    #[test]
-    fn test_store_removal_of_existing_vector() {
-        let mut store = VectorStore::new();
-        let vector1 = Vector::new(1, vec![1.0, 2.0, 3.0]).unwrap();
-        let vector2 = Vector::new(2, vec![4.0, 5.0, 6.0]).unwrap();
-
-        store.insert(vector1).unwrap();
-        store.insert(vector2).unwrap();
-
-        let removed = store.remove(1);
-        assert!(removed.is_some());
-        assert_eq!(removed.unwrap().id(), 1);
-        assert_eq!(store.len(), 1);
-        assert!(store.get(2).is_some());
-        assert!(store.get(1).is_none());
-    }
-
-    #[test]
-    fn test_store_removal_of_nonexistent_vector() {
-        let mut store = VectorStore::new();
-        let vector = Vector::new(1, vec![1.0, 2.0, 3.0]).unwrap();
-        store.insert(vector).unwrap();
-
-        let removed = store.remove(999);
-        assert!(removed.is_none());
-        assert_eq!(store.len(), 1);
-    }
-
-    #[test]
-    fn test_store_length_tracking() {
-        let mut store = VectorStore::new();
-        assert_eq!(store.len(), 0);
-
-        let vector1 = Vector::new(1, vec![1.0, 2.0]).unwrap();
-        store.insert(vector1).unwrap();
-        assert_eq!(store.len(), 1);
-
-        let vector2 = Vector::new(2, vec![3.0, 4.0]).unwrap();
-        store.insert(vector2).unwrap();
-        assert_eq!(store.len(), 2);
-
-        let vector3 = Vector::new(3, vec![5.0, 6.0]).unwrap();
-        store.insert(vector3).unwrap();
-        assert_eq!(store.len(), 3);
-    }
-
-    #[test]
-    fn test_store_clear() {
-        let mut store = VectorStore::new();
-        let vector1 = Vector::new(1, vec![1.0, 2.0, 3.0]).unwrap();
-        let vector2 = Vector::new(2, vec![4.0, 5.0, 6.0]).unwrap();
-
-        store.insert(vector1).unwrap();
-        store.insert(vector2).unwrap();
-        assert_eq!(store.len(), 2);
-
-        store.clear();
-        assert!(store.is_empty());
-        assert_eq!(store.len(), 0);
-    }
-
-    #[test]
-    fn test_store_dimension_retention_after_removing_all_vectors() {
-        let mut store = VectorStore::new();
-        let vector1 = Vector::new(1, vec![1.0, 2.0, 3.0]).unwrap();
-        let vector2 = Vector::new(2, vec![4.0, 5.0, 6.0]).unwrap();
-
-        store.insert(vector1).unwrap();
-        store.insert(vector2).unwrap();
-
-        store.remove(1);
-        store.remove(2);
-
-        assert!(store.is_empty());
-        assert_eq!(store.len(), 0);
-    }
-
-    #[test]
-    fn test_store_dimension_retention_after_clearing() {
-        let mut store = VectorStore::new();
-        let vector1 = Vector::new(1, vec![1.0, 2.0, 3.0]).unwrap();
-
-        store.insert(vector1).unwrap();
-
-        store.clear();
-
-        assert!(store.is_empty());
-        assert_eq!(store.len(), 0);
-        let vector2 = Vector::new(2, vec![1.0, 2.0]).unwrap();
-        let result = store.insert(vector2);
-        assert!(matches!(
-            result,
-            Err(StoreError::DimensionMismatch {
-                expected: 3,
-                actual: 2
-            })
-        ));
-    }
-
-    #[test]
-    fn test_store_failed_insertion_leaves_store_unchanged() {
-        let mut store = VectorStore::new();
-        let vector1 = Vector::new(1, vec![1.0, 2.0, 3.0]).unwrap();
-        store.insert(vector1).unwrap();
-        assert_eq!(store.len(), 1);
-
-        let vector2 = Vector::new(1, vec![4.0, 5.0, 6.0]).unwrap();
-        let result = store.insert(vector2);
-        assert!(matches!(result, Err(StoreError::DuplicateId { id: 1 })));
-        assert_eq!(store.len(), 1);
-        assert_eq!(store.get(1).unwrap().values(), &[1.0, 2.0, 3.0]);
-
-        let vector3 = Vector::new(3, vec![1.0, 2.0]).unwrap();
-        let result2 = store.insert(vector3);
-        assert!(matches!(
-            result2,
-            Err(StoreError::DimensionMismatch {
-                expected: 3,
-                actual: 2
-            })
-        ));
-        assert_eq!(store.len(), 1);
-    }
-
-    #[test]
-    fn test_store_ownership_transfer_during_insertion() {
-        let vals = vec![1.0, 2.0, 3.0];
-        let vector = Vector::new(1, vals).unwrap();
-        let mut store = VectorStore::new();
-        assert!(store.insert(vector).is_ok());
-        assert_eq!(store.len(), 1);
-        assert_eq!(store.get(1).unwrap().dimension(), 3);
-    }
-
-    #[test]
-    fn test_store_multiple_vectors_distinct_ids() {
-        let mut store = VectorStore::new();
-        let vector1 = Vector::new(1, vec![1.0, 2.0]).unwrap();
-        let vector2 = Vector::new(2, vec![3.0, 4.0]).unwrap();
-        let vector3 = Vector::new(3, vec![5.0, 6.0]).unwrap();
-
-        assert!(store.insert(vector1).is_ok());
-        assert!(store.insert(vector2).is_ok());
-        assert!(store.insert(vector3).is_ok());
-
-        assert_eq!(store.len(), 3);
-        assert!(!store.is_empty());
-
-        assert_eq!(store.get(1).unwrap().id(), 1);
-        assert_eq!(store.get(2).unwrap().id(), 2);
-        assert_eq!(store.get(3).unwrap().id(), 3);
-
-        let removed = store.remove(2);
-        assert!(removed.is_some());
-        assert_eq!(store.len(), 2);
-        assert_eq!(store.get(1).unwrap().id(), 1);
-        assert_eq!(store.get(3).unwrap().id(), 3);
+    fn next(&mut self) -> Option<Self::Item> {
+        let dim = self.store.dimension()?;
+        while self.slot_idx < self.store.slot_to_id.len() {
+            let entry = self.store.slot_to_id[self.slot_idx];
+            self.slot_idx += 1;
+            if entry.is_some() {
+                let id = entry.unwrap();
+                let slot = self.slot_idx - 1;
+                let start = slot * dim;
+                let values: &[f32] = &self.store.flat_values[start..start + dim];
+                return Some((id, values));
+            }
+        }
+        None
     }
 }

@@ -176,7 +176,7 @@ impl Collection {
     ///
     /// Returns `None` if no vector with the given ID exists.
     pub fn get(&self, id: u64) -> Option<Vector> {
-        self.inner.read().unwrap().store.get(id).cloned()
+        self.inner.read().unwrap().store.get(id)
     }
 
     /// Search the collection's HNSW index for the k nearest neighbors of the query vector.
@@ -236,8 +236,8 @@ impl Collection {
         };
 
         // Insert all vectors from the store into the candidate index
-        for vector in guard.store.values() {
-            let vector_clone = vector.clone();
+        for (id, values) in guard.store.values() {
+            let vector_clone = Vector::new(id, values.to_vec()).unwrap();
             match candidate.insert(vector_clone) {
                 Ok(_) => {}
                 Err(_) => {}
@@ -258,8 +258,8 @@ impl Collection {
         // Verify no duplicate vector IDs
         let mut seen_ids: std::collections::HashSet<u64> = std::collections::HashSet::new();
         let mut has_duplicates = false;
-        for vector in guard.store.values() {
-            if !seen_ids.insert(vector.id()) {
+        for (id, _) in guard.store.values() {
+            if !seen_ids.insert(id) {
                 has_duplicates = true;
                 break;
             }

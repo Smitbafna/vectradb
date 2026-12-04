@@ -138,14 +138,11 @@ pub fn knn_search(
 
     let mut heap: BinaryHeap<(DistWrapper, u64)> = BinaryHeap::with_capacity(k);
 
-    for stored in store.values() {
-        let values = stored.values();
+    for (id, values) in store.values() {
         let distance = match metric {
             DistanceMetric::Euclidean => compute_euclidean(query, values)?,
             DistanceMetric::Cosine => compute_cosine(query, values)?,
         };
-
-        let id = stored.id();
 
         if heap.len() < k {
             heap.push((DistWrapper(distance), id));
