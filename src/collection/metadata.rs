@@ -131,19 +131,35 @@ impl std::fmt::Display for MetadataError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             MetadataError::EmptyKey { key } => {
-                write!(f, "MetadataError::EmptyKey: key must be non-empty, got: '{}'", key)
+                write!(
+                    f,
+                    "MetadataError::EmptyKey: key must be non-empty, got: '{}'",
+                    key
+                )
             }
             MetadataError::NonFiniteNumericValue { value, reason } => {
-                write!(f, "MetadataError::NonFiniteNumericValue: value {} is {}", value, reason)
+                write!(
+                    f,
+                    "MetadataError::NonFiniteNumericValue: value {} is {}",
+                    value, reason
+                )
             }
             MetadataError::KeyNotFound { key } => {
                 write!(f, "MetadataError::KeyNotFound: key '{}' not found", key)
             }
             MetadataError::ComparisonAgainstNonNumeric { key } => {
-                write!(f, "MetadataError::ComparisonAgainstNonNumeric: cannot compare non-numeric value at key '{}'", key)
+                write!(
+                    f,
+                    "MetadataError::ComparisonAgainstNonNumeric: cannot compare non-numeric value at key '{}'",
+                    key
+                )
             }
             MetadataError::ComparisonAgainstNull { key } => {
-                write!(f, "MetadataError::ComparisonAgainstNull: cannot compare against Null at key '{}'", key)
+                write!(
+                    f,
+                    "MetadataError::ComparisonAgainstNull: cannot compare against Null at key '{}'",
+                    key
+                )
             }
             MetadataError::InvalidFilterValue { value, reason } => {
                 write!(f, "MetadataError::InvalidFilterValue: value {}", value)
@@ -151,8 +167,6 @@ impl std::fmt::Display for MetadataError {
         }
     }
 }
-
-
 
 /// A metadata filter supporting equality, inequality, numeric comparisons,
 /// key existence, and Boolean operators (AND, OR, NOT).
@@ -187,7 +201,6 @@ pub enum MetadataFilter {
     /// Logical NOT: the inner filter must not match.
     Not(Box<MetadataFilter>),
 }
-
 
 impl MetadataFilter {
     /// Evaluate this filter against a single metadata map.
