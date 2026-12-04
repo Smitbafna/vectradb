@@ -434,13 +434,13 @@ pub fn search_layer(
     // Min-priority queue of candidates to explore.
     // BinaryHeap is a max-heap; HeapEntry::cmp makes the "worst" candidate (largest distance)
     // rise to the top, so pop() gives us the *best* (smallest distance) candidate first.
-    let mut candidate_queue: BinaryHeap<HeapEntry> = BinaryHeap::new();
+    let mut candidate_queue: BinaryHeap<HeapEntry> = BinaryHeap::with_capacity(ef);
 
     // Max-priority queue of best discovered results (worst at root).
     // HeapEntry::cmp makes larger distance "worse" (greater), so root is worst.
-    let mut result_queue: BinaryHeap<HeapEntry> = BinaryHeap::new();
+    let mut result_queue: BinaryHeap<HeapEntry> = BinaryHeap::with_capacity(ef);
 
-    let mut visited: HashSet<u64> = HashSet::new();
+    let mut visited: HashSet<u64> = HashSet::with_capacity(ef);
 
     let entry_dist = query.euclidean_distance(&entry_node.vector).map_err(|e| {
         HnswError::InvalidConfiguration {
