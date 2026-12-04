@@ -1,5 +1,6 @@
 /// VectraDB — vector distance and similarity primitives.
 pub mod distance;
+pub mod quantization;
 
 #[cfg(test)]
 mod correctness_test {

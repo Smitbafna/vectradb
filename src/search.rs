@@ -173,6 +173,151 @@ pub fn knn_search(
     Ok(results)
 }
 
+/// Performs K-Nearest-Neighbor search using quantized vector representations.
+///
+/// This is an optional quantized search path that uses int8 scalar quantization
+/// for approximate distance computation. The quantized data must have been stored
+/// alongside the full-precision vectors (e.g., via `VectorStore::insert` with
+/// quantization enabled).
+///
+/// The search algorithm is identical to `knn_search` (bounded Top-K selection with
+/// deterministic tie-breaking by ascending vector ID), but distance computation
+/// is performed over quantized values instead of full-precision f32 values.
+///
+/// # Accuracy
+/// Quantized distance is approximate. The error depends on the quantization scale
+/// and the vector values. For Euclidean distance, the error is at most ~0.5 * scale
+/// per element accumulated over the dimension. For cosine similarity, the scales
+/// cancel out, so the error is typically smaller.
+///
+/// # Supported Metrics
+/// - `DistanceMetric::Euclidean`: computes distance between reconstructed quantized values
+/// - `DistanceMetric::Cosine`: computes cosine distance (1 - cosine similarity) using
+///   quantized values; scales cancel out in the cosine formula
+///
+/// # Example
+/// ```
+/// use vectradb::store::VectorStore;
+/// use vectradb::search::{knn_search_quantized, DistanceMetric};
+///
+/// let mut store = VectorStore::new();
+/// let v = vectradb::vector::Vector::new(1, vec![1.0, 2.0, 3.0]).unwrap();
+/// store.insert(v).unwrap();
+/// let query = vec![1.0, 2.0, 3.0];
+/// let results = knn_search_quantized(&store, &query, 1, DistanceMetric::Euclidean).unwrap();
+/// assert_eq!(results.len(), 1);
+/// ```
+pub fn knn_search_quantized(
+    store: &VectorStore,
+    query: &[f32],
+    k: usize,
+    metric: DistanceMetric,
+) -> Result<Vec<SearchResult>, SearchError> {
+    // If k is zero, return empty result
+    if k == 0 {
+        return Ok(vec![]);
+    }
+
+    // Validate query dimension matches store dimension
+    let store_dim = store.dimension();
+    if let Some(dim) = store_dim {
+        if query.len() != dim {
+            return Err(SearchError::QueryDimensionMismatch {
+                query_dim: query.len(),
+                store_dim: dim,
+            });
+        }
+    }
+
+    // Validate query has no NaN or infinity
+    for &val in query.iter() {
+        if val.is_nan() || val.is_infinite() {
+            return Err(SearchError::QueryInvalid);
+        }
+    }
+
+    let num_vectors = store.len();
+
+    // If store is empty, return empty result
+    if num_vectors == 0 {
+        return Ok(vec![]);
+    }
+
+    // If k exceeds the number of stored vectors, adjust k
+    let k = if k > num_vectors { num_vectors } else { k };
+
+    // Bounded Top-K selection using a max-heap.
+    // The heap stores (DistWrapper, vector_id) tuples.
+    // BinaryHeap is a max-heap by default, so the root is the "worst" candidate:
+    // largest distance, and among equal distances, largest vector ID.
+    // We maintain at most k candidates. Replace the root only when a better candidate is found.
+    // A new candidate is "better" if it has a smaller distance, or the same distance but a smaller
+    // vector ID (deterministic tie-breaking by ascending vector ID).
+    use std::collections::BinaryHeap;
+
+    let mut heap: BinaryHeap<(DistWrapper, u64)> = BinaryHeap::with_capacity(k);
+
+    // Iterate over all stored vectors
+    for (id, _) in store.values() {
+        // Get the quantized representation of this vector
+        let qv = match store.get_quantized(id) {
+            Some(qv) => qv,
+            None => continue, // Skip if quantized data is not available
+        };
+
+        let distance = match metric {
+            DistanceMetric::Euclidean => {
+                use crate::quantization::euclidean_distance_quantized;
+                // Quantize the query vector
+                let qv_query = match crate::quantization::quantize(query) {
+                    Ok(q) => q,
+                    Err(_) => continue, // Skip if query can't be quantized
+                };
+                euclidean_distance_quantized(&qv_query, &qv).unwrap_or(f32::MAX)
+            }
+            DistanceMetric::Cosine => {
+                use crate::quantization::cosine_distance_quantized;
+                // Quantize the query vector
+                let qv_query = match crate::quantization::quantize(query) {
+                    Ok(q) => q,
+                    Err(_) => continue, // Skip if query can't be quantized
+                };
+                match cosine_distance_quantized(&qv_query, &qv) {
+                    Ok(d) => d,
+                    Err(_) => continue, // Skip if cosine computation fails
+                }
+            }
+        };
+
+        if heap.len() < k {
+            heap.push((DistWrapper(distance), id));
+        } else {
+            // Peek at the root (worst candidate)
+            let root = heap.peek().unwrap();
+            // Replace if new candidate is better (smaller distance, or same distance but smaller ID)
+            if distance < root.0.0
+                || (distance.total_cmp(&root.0.0) == Ordering::Equal && id < root.1)
+            {
+                heap.pop();
+                heap.push((DistWrapper(distance), id));
+            }
+        }
+    }
+
+    // Extract results from heap and sort into ascending result order.
+    // Popping from max-heap gives worst-first; reverse to get best-first (ascending).
+    let mut results: Vec<SearchResult> = Vec::with_capacity(k);
+    while let Some((DistWrapper(distance), vector_id)) = heap.pop() {
+        results.push(SearchResult {
+            vector_id,
+            distance,
+        });
+    }
+    results.reverse();
+
+    Ok(results)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -523,3 +668,4 @@ mod tests {
         assert_eq!(result1, result2);
     }
 }
+
