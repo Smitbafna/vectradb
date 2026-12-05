@@ -23,7 +23,7 @@ pub use crate::hnsw::node::HnswNode;
 
 mod config;
 mod error;
-mod graph;
+pub mod graph;
 mod insertion;
 mod level;
 mod neighbors;

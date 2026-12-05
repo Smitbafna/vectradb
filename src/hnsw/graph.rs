@@ -8,6 +8,7 @@ use crate::hnsw::config::HnswConfig;
 use crate::hnsw::error::HnswError;
 use crate::hnsw::level::LevelGenerator;
 use crate::hnsw::node::HnswNode;
+use crate::search::SearchError;
 use crate::search::SearchResult;
 use std::cmp::Ordering;
 
@@ -316,6 +317,125 @@ pub fn greedy_descent(
             .euclidean_distance(&node.vector)
             .map_err(|e| HnswError::InvalidConfiguration {
                 message: format!("Distance error: {}", e),
+            })
+    };
+
+    let mut best_dist = compute_dist(current_id)?;
+    let mut best_id = current_id;
+
+    while current_layer >= 1 {
+        let current_node = index.get_node(current_id)?;
+
+        let neighbors = match current_node.get_neighbors(current_layer) {
+            Some(n) => n,
+            None => {
+                current_layer -= 1;
+                continue;
+            }
+        };
+
+        let mut best_neighbor_id: Option<u64> = None;
+        let mut best_neighbor_dist = best_dist;
+
+        for &neighbor_id in neighbors {
+            let neighbor_node = match index.get_node(neighbor_id) {
+                Ok(n) => n,
+                Err(_) => {
+                    return Err(HnswError::MissingNode {
+                        node_id: neighbor_id,
+                    });
+                }
+            };
+
+            if !neighbor_node.has_neighbor(current_layer, neighbor_id) {
+                return Err(HnswError::InvalidLayer {
+                    layer: current_layer,
+                    max_layer: neighbor_node.max_layer,
+                });
+            }
+
+            let neighbor_dist = match compute_dist(neighbor_id) {
+                Ok(d) => d,
+                Err(_) => continue,
+            };
+
+            let is_better = match neighbor_dist.partial_cmp(&best_neighbor_dist) {
+                Some(Ordering::Less) => true,
+                Some(Ordering::Greater) => false,
+                Some(Ordering::Equal) => neighbor_id < best_neighbor_id.unwrap_or(neighbor_id),
+                None => false,
+            };
+
+            if is_better {
+                best_neighbor_id = Some(neighbor_id);
+                best_neighbor_dist = neighbor_dist;
+            }
+        }
+
+        if let Some(neighbor_id) = best_neighbor_id {
+            current_id = neighbor_id;
+            best_id = neighbor_id;
+            best_dist = compute_dist(current_id)?;
+            continue;
+        }
+
+        current_layer -= 1;
+    }
+
+    Ok(best_id)
+}
+
+/// Internal greedy descent that optionally uses quantized distances from a VectorStore.
+/// When `vector_store` is Some, quantized distances are used for candidate scoring
+/// if quantized data is available for the visited nodes.
+pub fn greedy_descent_with_store(
+    index: &HnswIndex,
+    vector: &Vector,
+    start_node_id: u64,
+    start_layer: usize,
+    vector_store: Option<&crate::store::VectorStore>,
+) -> Result<u64, HnswError> {
+    let start_node = index.get_node(start_node_id)?;
+
+    let effective_layer = start_layer.min(index.max_layer());
+
+    let mut current_id = start_node_id;
+    let mut current_layer = effective_layer;
+
+    let compute_dist = |node_id: u64| -> Result<f32, HnswError> {
+        let node = index.get_node(node_id)?;
+
+        // Try to use quantized distance if vector_store is provided and quantized data is available
+        if let Some(store) = vector_store {
+            if let Some(qv) = store.get_quantized(node.id) {
+                // Vector ID from HnswNode.id matches the vector ID used in VectorStore
+                // We need to quantize the input vector too
+                use crate::quantization::quantize;
+                let qv_query = match quantize(vector.values()) {
+                    Ok(q) => q,
+                    Err(_) => {
+                        // Fall back to full-precision if query quantization fails
+                        return node.vector.euclidean_distance(&vector).map_err(|e| {
+                            HnswError::InvalidConfiguration {
+                                message: format!("Distance error: {e}",),
+                            }
+                        });
+                    }
+                };
+                use crate::quantization::euclidean_distance_quantized;
+                return euclidean_distance_quantized(&qv_query, &qv).map_err(|e| {
+                    HnswError::InvalidConfiguration {
+                        message: format!("Distance error: {e}",),
+                    }
+                });
+            }
+        }
+
+        // Fall back to full-precision distance
+        vector
+            .euclidean_distance(&node.vector)
+            .map_err(|e| HnswError::InvalidConfiguration {
+                message: format!("Distance error: {e}",),
             })
     };
 

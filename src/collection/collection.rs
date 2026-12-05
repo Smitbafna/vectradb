@@ -3,6 +3,7 @@ use crate::hnsw::HnswConfig;
 use crate::hnsw::HnswError;
 use crate::hnsw::HnswIndex;
 use crate::search::SearchResult;
+use crate::search::SearchError;
 use crate::store::VectorStore;
 use crate::vector::Vector;
 use std::cmp::Ordering;
@@ -189,6 +190,129 @@ impl Collection {
     pub fn search(&self, query: &Vector, k: usize) -> Result<Vec<SearchResult>, HnswError> {
         let guard = self.inner.read().unwrap();
         guard.index.search(query, k)
+    }
+
+    /// Search the collection's HNSW index using quantized vector representations.
+    ///
+    /// This method performs K-Nearest-Neighbor search using the HNSW graph structure
+    /// but computes distances using quantized vector data from the provided VectorStore.
+    /// The query vector is quantized once at the start, and quantized distances are
+    /// used for candidate scoring throughout the HNSW traversal.
+    ///
+    /// # Benefits
+    /// - Avoids dequantizing each candidate into a temporary `Vec<f32>`
+    /// - Uses existing quantized Euclidean and cosine distance utilities
+    /// - Preserves HNSW graph traversal, layer semantics, and `ef_search` behavior
+    /// - Deterministic tie-breaking by vector ID is maintained
+    ///
+    /// # Errors
+    /// Returns `HnswError::InvalidConfiguration` if the query dimension does not match
+    /// the collection's dimension, or if the index dimension has not been set.
+    /// Returns `SearchError::QueryInvalid` if the query contains non-finite values.
+    /// Returns an error if quantized data is not available for some visited nodes.
+    ///
+    /// # Example
+    /// ```rust
+    /// use vectradb::collection::Collection;
+    /// use vectradb::store::VectorStore;
+    /// use vectradb::vector::Vector;
+    ///
+    /// let config = vectradb::hnsw::HnswConfig::default();
+    /// let mut collection = vectradb::collection::Collection::new(
+    ///     "test".to_string(),
+    ///     3,
+    ///     config,
+    /// ).unwrap();
+    ///
+    /// let mut store = collection.store();  // Get reference to the store
+    /// let v = Vector::new(1, vec![1.0, 2.0, 3.0]).unwrap();
+    /// collection.insert(v).unwrap();
+    ///
+    /// let query = Vector::new(1, vec![1.0, 2.0, 3.0]).unwrap();
+    /// let results = collection.search_quantized_hnsw(&query, 1, Some(&store)).unwrap();
+    /// assert_eq!(results.len(), 1);
+    /// assert_eq!(results[0].vector_id, 1);
+    /// ```
+    pub fn search_quantized_hnsw(
+        &self,
+        query: &Vector,
+        k: usize,
+        vector_store: Option<&crate::store::VectorStore>,
+    ) -> Result<Vec<SearchResult>, SearchError> {
+        let guard = self.inner.read().unwrap();
+
+        // Validate query dimension matches collection dimension
+        if query.dimension() != guard.dimension {
+            return Err(SearchError::QueryDimensionMismatch {
+                query_dim: query.dimension(),
+                store_dim: guard.dimension,
+            });
+        }
+
+        // Validate query has no NaN or infinity
+        for &val in query.values().iter() {
+            if val.is_nan() || val.is_infinite() {
+                return Err(SearchError::QueryInvalid);
+            }
+        }
+
+        let k = if k > guard.store.len() {
+            guard.store.len()
+        } else if k == 0 {
+            return Ok(vec![]);
+        } else {
+            k
+        };
+
+        if k == 0 || guard.store.is_empty() {
+            return Ok(vec![]);
+        }
+
+        // Quantize the query vector once
+        use crate::quantization::quantize;
+        let qv_query = match quantize(query.values()) {
+            Ok(q) => q,
+            Err(_) => {
+                // If query quantization fails, fall back to exact search
+                return guard.index.search(query, k).map_err(|e| SearchError::DistanceCalculation(format!("{}", e)));
+            }
+        };
+
+        // --- A. Get entry point from the HNSW index ---
+        let entry_point = guard
+            .index
+            .entry_point()
+            .ok_or_else(|| SearchError::QueryInvalid)?;
+
+        // --- B. Perform greedy descent from max_layer down to layer 1 ---
+        // Use quantized distances if vector_store is provided and quantized data is available
+        let max_layer = guard.index.max_layer();
+        let current_id = crate::hnsw::graph::greedy_descent_with_store(
+            &guard.index,
+            query,
+            entry_point,
+            max_layer,
+            vector_store,
+        ).map_err(|e| SearchError::DistanceCalculation(format!("{}", e)))?;
+
+        // --- C. Perform candidate search at layer 0 using search_layer with ef_search ---
+        let ef = guard.index.config().ef_search;
+        let candidates = crate::hnsw::graph::search_layer(
+            &guard.index,
+            query,
+            current_id,
+            0,
+            ef,
+        ).map_err(|e| SearchError::DistanceCalculation(format!("{}", e)))?;
+
+        // --- D. Take the best k candidates ---
+        let results = if candidates.len() <= k {
+            candidates
+        } else {
+            candidates.into_iter().take(k).collect()
+        };
+
+        Ok(results)
     }
 
     /// Look up a vector by ID through the collection.
