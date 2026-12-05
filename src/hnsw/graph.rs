@@ -143,8 +143,34 @@ impl HnswIndex {
     }
 
     /// Internal: Add a node to the graph (private, used during construction).
+    /// Auto-sets the index dimension from the first node's vector if not already set.
+    /// Also connects the new node to the existing entry point at layer 0 so that
+    /// multi-node HNSW search can discover all stored vectors.
     pub(crate) fn add_node(&mut self, node: HnswNode) -> Result<(), HnswError> {
         let id = node.id;
+
+        // Auto-set dimension from first node if not already set
+        if self.dimension.is_none() {
+            self.dimension = Some(node.vector.dimension());
+        }
+
+        // Validate node ID uniqueness
+        if self.nodes.contains_key(&id) {
+            return Err(HnswError::InvalidConfiguration {
+                message: format!("Node with ID {} already exists", id),
+            });
+        }
+
+        // If there's an existing entry point, connect the new node to it at layer 0.
+        // This enables HNSW search to discover all stored vectors, not just the entry point.
+        if let Some(entry_point_id) = self.entry_point {
+            if entry_point_id != id {
+                if let Some(entry_node) = self.nodes.get_mut(&entry_point_id) {
+                    let capacity = self.config.m_max0;
+                    let _ = entry_node.add_neighbor(0, id, capacity, self.config.m);
+                }
+            }
+        }
 
         if self.nodes.contains_key(&id) {
             return Err(HnswError::InvalidConfiguration {
@@ -304,7 +330,7 @@ pub fn greedy_descent(
     start_node_id: u64,
     start_layer: usize,
 ) -> Result<u64, HnswError> {
-    let start_node = index.get_node(start_node_id)?;
+    let _start_node = index.get_node(start_node_id)?;
 
     let effective_layer = start_layer.min(index.max_layer());
 
@@ -395,7 +421,7 @@ pub fn greedy_descent_with_store(
     start_layer: usize,
     vector_store: Option<&crate::store::VectorStore>,
 ) -> Result<u64, HnswError> {
-    let start_node = index.get_node(start_node_id)?;
+    let _start_node = index.get_node(start_node_id)?;
 
     let effective_layer = start_layer.min(index.max_layer());
 

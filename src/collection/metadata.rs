@@ -161,7 +161,7 @@ impl std::fmt::Display for MetadataError {
                     key
                 )
             }
-            MetadataError::InvalidFilterValue { value, reason } => {
+            MetadataError::InvalidFilterValue { value, .. } => {
                 write!(f, "MetadataError::InvalidFilterValue: value {}", value)
             }
         }

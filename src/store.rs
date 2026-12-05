@@ -258,15 +258,14 @@ impl<'a> Iterator for ValuesIter<'a> {
     fn next(&mut self) -> Option<Self::Item> {
         let dim = self.store.dimension()?;
         while self.slot_idx < self.store.slot_to_id.len() {
-            let entry = self.store.slot_to_id[self.slot_idx];
-            self.slot_idx += 1;
-            if entry.is_some() {
-                let id = entry.unwrap();
+            if let Some(id) = self.store.slot_to_id[self.slot_idx] {
+                self.slot_idx += 1;
                 let slot = self.slot_idx - 1;
                 let start = slot * dim;
                 let values: &[f32] = &self.store.flat_values[start..start + dim];
                 return Some((id, values));
             }
+            self.slot_idx += 1;
         }
         None
     }
