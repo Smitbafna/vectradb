@@ -67,13 +67,18 @@ fn full_sort_knn(
     }
     let kk = if k > nv { nv } else { k };
     let mut r: Vec<(f32, u64)> = Vec::with_capacity(nv);
-    for s in store.values() {
-        let v = s.values();
+    for (id, values) in store.values() {
         let d = match metric {
-            DistanceMetric::Euclidean => full_sort_euclidean(query, v),
-            DistanceMetric::Cosine => full_sort_cosine(query, v),
+            DistanceMetric::Euclidean => {
+                use vectradb::distance::euclidean_distance;
+                euclidean_distance(query, values).unwrap_or(f32::MAX)
+            }
+            DistanceMetric::Cosine => {
+                use vectradb::distance::cosine_similarity;
+                1.0 - cosine_similarity(query, values).unwrap_or(-1.0)
+            }
         };
-        r.push((d, s.id()));
+        r.push((d, id));
     }
     r.sort_by(|a, b| match a.0.partial_cmp(&b.0) {
         Some(_Equal) => a.1.cmp(&b.1),

@@ -28,8 +28,8 @@ impl std::fmt::Display for StoreError {
 
 impl std::error::Error for StoreError {}
 
+use crate::quantization::{QuantizedVector, quantize};
 use crate::vector::Vector;
-use crate::quantization::{quantize, QuantizedVector};
 use std::collections::HashMap;
 
 #[derive(Clone, Debug)]
@@ -220,8 +220,7 @@ impl VectorStore {
             return None;
         }
 
-        let quantized: Vec<i8> = self.quantized_values[slot_start..slot_start + dim]
-            .to_vec();
+        let quantized: Vec<i8> = self.quantized_values[slot_start..slot_start + dim].to_vec();
         let scale = self.scales.get(*slot).copied().unwrap_or(1.0);
 
         Some(QuantizedVector {

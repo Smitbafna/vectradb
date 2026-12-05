@@ -42,8 +42,12 @@ pub struct QuantizedVector {
 impl std::fmt::Display for QuantizationError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            QuantizationError::NonFinite => write!(f, "NonFinite: input vector contains NaN or infinity"),
-            QuantizationError::EmptyVector => write!(f, "EmptyVector: vector must contain at least one element"),
+            QuantizationError::NonFinite => {
+                write!(f, "NonFinite: input vector contains NaN or infinity")
+            }
+            QuantizationError::EmptyVector => {
+                write!(f, "EmptyVector: vector must contain at least one element")
+            }
             QuantizationError::DimensionMismatch { left, right } => write!(
                 f,
                 "DimensionMismatch: left has {} dimensions, right has {}",
@@ -109,10 +113,7 @@ pub fn quantize(vector: &[f32]) -> Result<QuantizedVector, QuantizationError> {
 /// The reconstructed values are approximate due to quantization error.
 /// Maximum absolute error per element is 0.5 * scale.
 pub fn dequantize(qv: &QuantizedVector) -> Vec<f32> {
-    qv.quantized
-        .iter()
-        .map(|&q| q as f32 * qv.scale)
-        .collect()
+    qv.quantized.iter().map(|&q| q as f32 * qv.scale).collect()
 }
 
 /// Compute the Euclidean distance between two quantized vectors.

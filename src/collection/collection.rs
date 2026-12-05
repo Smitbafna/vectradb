@@ -2,8 +2,8 @@ use crate::collection::error::CollectionError;
 use crate::hnsw::HnswConfig;
 use crate::hnsw::HnswError;
 use crate::hnsw::HnswIndex;
-use crate::search::SearchResult;
 use crate::search::SearchError;
+use crate::search::SearchResult;
 use crate::store::VectorStore;
 use crate::vector::Vector;
 use std::cmp::Ordering;
@@ -274,7 +274,10 @@ impl Collection {
             Ok(q) => q,
             Err(_) => {
                 // If query quantization fails, fall back to exact search
-                return guard.index.search(query, k).map_err(|e| SearchError::DistanceCalculation(format!("{}", e)));
+                return guard
+                    .index
+                    .search(query, k)
+                    .map_err(|e| SearchError::DistanceCalculation(format!("{}", e)));
             }
         };
 
@@ -293,17 +296,13 @@ impl Collection {
             entry_point,
             max_layer,
             vector_store,
-        ).map_err(|e| SearchError::DistanceCalculation(format!("{}", e)))?;
+        )
+        .map_err(|e| SearchError::DistanceCalculation(format!("{}", e)))?;
 
         // --- C. Perform candidate search at layer 0 using search_layer with ef_search ---
         let ef = guard.index.config().ef_search;
-        let candidates = crate::hnsw::graph::search_layer(
-            &guard.index,
-            query,
-            current_id,
-            0,
-            ef,
-        ).map_err(|e| SearchError::DistanceCalculation(format!("{}", e)))?;
+        let candidates = crate::hnsw::graph::search_layer(&guard.index, query, current_id, 0, ef)
+            .map_err(|e| SearchError::DistanceCalculation(format!("{}", e)))?;
 
         // --- D. Take the best k candidates ---
         let results = if candidates.len() <= k {
