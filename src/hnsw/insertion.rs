@@ -95,6 +95,34 @@ impl HnswIndex {
             self.set_max_layer(new_node_level);
         }
 
+        // --- G. Update metadata if the new node's level exceeds the old maximum ---
+        let old_max_layer = max_layer;
+        if new_node_level > old_max_layer {
+            self.set_entry_point(vector_id);
+            self.set_max_layer(new_node_level);
+        }
+
+        // --- I. Ensure the entry point is connected to the new node at layer 0 ---
+        // This maintains the HNSW invariant that the entry point can discover all nodes.
+        // This is needed because the non-empty insertion path only connects the new node
+        // to selected neighbors, but not necessarily back to the entry point.
+        if let Some(entry_point_id) = self.entry_point() {
+            if entry_point_id != vector_id {
+                let m = self.config().m;
+                let m_max0 = self.config().m_max0;
+                if let Some(entry_node) = self.get_node_mut(entry_point_id) {
+                    let _ = entry_node.add_neighbor(0, vector_id, m_max0, m);
+                }
+            }
+        }
+
+        // --- J. Add the new node to the index ---
+        // The non-empty insertion path establishes connections through the layer loop,
+        // but must also register the new node in the index's node storage.
+        // Use add_node (pub(crate)) which handles entry-point connection, dimension,
+        // and node storage consistently.
+        self.add_node(new_node)?;
+
         // --- H. Commit the cloned level generator ---
         self.set_level_generator(gen_clone);
 

@@ -2,14 +2,20 @@
 name = "vectradb"
 version = "0.1.0"
 edition = "2024"
+description = "A modular vector database engine with exact and approximate (HNSW) nearest-neighbor search, optional int8 quantization, collections, and snapshot persistence."
+license = "MIT"
+repository = "https://github.com/Smitbafna/vectradb"
+readme = "README.md"
+keywords = ["vector", "database", "hnsw", "ann", "search"]
+categories = ["database", "data-structures"]
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-sha2 = "0.10"
-tempfile = "3"
 
 [dev-dependencies]
+sha2 = "0.10"
+tempfile = "3"
 criterion = "0.4"
 
 [[bench]]

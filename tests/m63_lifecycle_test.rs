@@ -54,7 +54,7 @@ fn recover_from_snapshot_and_wal(
     collection: &mut Collection,
     snapshot_path: &Path,
     wal_path: &Path,
-) -> Result<(), String> {
+) -> Result<(), Box<dyn std::error::Error>> {
     let snapshot_text = std::fs::read_to_string(snapshot_path)
         .map_err(|e| format!("failed to read snapshot: {}", e))?;
     let snapshot: serde_json::Value = serde_json::from_str(&snapshot_text)
@@ -158,7 +158,8 @@ fn recover_from_snapshot_and_wal(
     std::mem::swap(collection, &mut candidate);
 
     #[test]
-    fn test_m63_full_lifecycle() {
+    fn test_m63_full_lifecycle() -> Result<(), Box<dyn std::error::Error>> {
+        use sha2::Digest;
         use tempfile::TempDir;
 
         // === Step 1: Create a persistent collection and insert vectors ===
@@ -199,12 +200,12 @@ fn recover_from_snapshot_and_wal(
         let mut hasher = sha2::Sha256::new();
         hasher.update(&1u32.to_le_bytes());
         hasher.update(&1u64.to_le_bytes());
-        hasher.update(&1u8);
+        hasher.update(&1u8.to_le_bytes());
         hasher.update(payload_json.as_bytes());
         let checksum = format!("{:x}", hasher.finalize());
         writer.write_all(&1u32.to_le_bytes())?;
         writer.write_all(&1u64.to_le_bytes())?;
-        writer.write_all(&1u8)?;
+        writer.write_all(&[1u8])?;
         writer.write_all(payload_json.as_bytes())?;
         writer.write_all(checksum.as_bytes())?;
         writer.flush().unwrap();
@@ -272,12 +273,12 @@ fn recover_from_snapshot_and_wal(
         let mut hasher2 = sha2::Sha256::new();
         hasher2.update(&1u32.to_le_bytes());
         hasher2.update(&2u64.to_le_bytes());
-        hasher2.update(&2u8);
+        hasher2.update(&2u8.to_le_bytes());
         hasher2.update(payload_json2.as_bytes());
         let checksum2 = format!("{:x}", hasher2.finalize());
         writer2.write_all(&1u32.to_le_bytes())?;
         writer2.write_all(&2u64.to_le_bytes())?;
-        writer2.write_all(&2u8)?;
+        writer2.write_all(&[2u8])?;
         writer2.write_all(payload_json2.as_bytes())?;
         writer2.write_all(checksum2.as_bytes())?;
         writer2.flush().unwrap();
@@ -330,5 +331,6 @@ fn recover_from_snapshot_and_wal(
         );
 
         println!("M6.3 full lifecycle test PASSED");
+        Ok(())
     }
 }

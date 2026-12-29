@@ -34,9 +34,9 @@ impl Ord for HeapEntry {
         // Larger distance is "greater" (worse), so root of max-heap is worst result.
         // For equal distances, larger node_id is "greater" (worse).
         match self.0.partial_cmp(&other.0) {
-            Some(Ordering::Less) => Ordering::Greater,
-            Some(Ordering::Greater) => Ordering::Less,
-            Some(Ordering::Equal) => other.1.cmp(&self.1),
+            Some(Ordering::Less) => Ordering::Less,
+            Some(Ordering::Greater) => Ordering::Greater,
+            Some(Ordering::Equal) => self.1.cmp(&other.1),
             None => Ordering::Equal,
         }
     }
